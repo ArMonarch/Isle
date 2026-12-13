@@ -1,0 +1,551 @@
+#include <SharedDefs.hpp>
+#include <any>
+#include <cairo.h>
+#include <cmath>
+#include <config/shared/actions/ConfigActions.hpp>
+#include <cstdint>
+#include <desktop/DesktopTypes.hpp>
+#include <desktop/state/FocusState.hpp>
+#include <desktop/state/ViewState.hpp>
+#include <desktop/state/WindowState.hpp>
+#include <desktop/view/window/Window.hpp>
+#include <desktop/view/window/WindowPresentation.hpp>
+#include <devices/IPointer.hpp>
+#include <event/EventBus.hpp>
+#include <hyprutils/math/Box.hpp>
+#include <hyprutils/memory/SharedPtr.hpp>
+#include <hyprutils/memory/UniquePtr.hpp>
+#include <hyprutils/signal/Listener.hpp>
+#include <layout/LayoutManager.hpp>
+#include <linux/input-event-codes.h>
+#include <managers/fullscreen/FullscreenController.hpp>
+#include <managers/fullscreen/FullscreenTypes.hpp>
+#include <managers/input/InputManager.hpp>
+#include <plugins/PluginAPI.hpp>
+#include <render/Renderer.hpp>
+#include <render/decorations/DecorationPositioner.hpp>
+#include <render/decorations/IHyprWindowDecoration.hpp>
+#include <render/pass/RectPassElement.hpp>
+#include <render/pass/TexPassElement.hpp>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <wayland-server-protocol.h>
+
+#include "icons.hpp"
+#include "theme.hpp"
+
+enum IsleWindowFlag : uint32_t {
+  IsleWindowFlag_Floating = 1 << 0,
+  IsleWindowFlag_Active = 1 << 1,
+};
+
+enum IsleTitleBarSlot : uint32_t {
+  IsleTitleBarSlot_Mode = 0,
+  IsleTitleBarSlot_Minimize = 1,
+  IsleTitleBarSlot_Maximize = 2,
+  IsleTitleBarSlot_Close = 3,
+  IsleTitleBarSlot_Count = 4,
+};
+
+struct IsleBox {
+  float x;
+  float y;
+  float width;
+  float height;
+};
+
+// struct IsleWindow {
+//   uintptr_t address;
+//   char title[256];
+//   char app_class[128];
+//   uint32_t flags;
+// };
+
+// static void
+// copy_string_truncated(char *destination, size_t destination_capacity, const char *source, size_t source_length) {
+//   if (source_length < destination_capacity) {
+//     memcpy(destination, source, source_length);
+//     destination[source_length] = 0;
+//     return;
+//   }
+//   memcpy(destination, source, destination_capacity - 4);
+//   memcpy(destination + destination_capacity - 4, "...", 4);
+// }
+
+// static IsleWindow create_isle_window_from_hyprland_window(const PHLWINDOW &w) {
+//   if (!w)
+//     return {};
+//   IsleWindow window = {};
+//   window.address = (uintptr_t)w.get();
+//   const std::string &title = w->metadata().title();
+//   const std::string &app_class = w->metadata().appID();
+//   copy_string_truncated(window.title, sizeof(window.title), title.data(), title.size());
+//   copy_string_truncated(window.app_class, sizeof(window.app_class), app_class.data(), app_class.size());
+//   if (w->isFloating())
+//     window.flags |= IsleWindowFlag_Floating;
+//   if (Desktop::focusState()->isWindowActive(w))
+//     window.flags |= IsleWindowFlag_Active;
+//   return window;
+// }
+
+inline HANDLE PHANDLE = nullptr;
+
+static inline const uint32_t CORNER_RADIUS = 3;
+static inline const uint32_t HEIGHT = 24;
+static inline const uint32_t GAP = 3;
+static inline const uint32_t ICON_SIZE = 16;
+static inline const uint32_t BUTTON_SIZE = 32;
+static inline const float INACTIVE_ICON_ALPHA = 0.5f;
+static inline const float HOVERED_SLOT_HIGHLIGHT_ALPHA = 0.10f;
+static inline const float PRESSED_SLOT_HIGHLIGHT_ALPHA = 0.18f;
+static inline const float HOVERED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 1.0f;
+static inline const float PRESSED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 0.85f;
+static inline const char *MINIMIZED_WORKSPACE_NAME = "special:minimized";
+
+static ThemePalette isle_theme_palette;
+
+APICALL EXPORT std::string PLUGIN_API_VERSION() { return HYPRLAND_API_VERSION; }
+
+static SDecorationPositioningInfo request_isle_title_bar_decoration_info(uint32_t flag) {
+  SDecorationPositioningInfo info;
+  info.policy = DECORATION_POSITION_STICKY;
+  info.edges = DECORATION_EDGE_TOP;
+  info.priority = 10;
+  info.desiredExtents = {
+      .topLeft = {0.0, (double)((flag & IsleWindowFlag_Floating) ? HEIGHT + GAP : 0)}, .bottomRight = {0, 0}
+  };
+  info.reserved = true;
+  return info;
+}
+
+static IsleBox compute_isle_title_bar_slot_box(IsleTitleBarSlot slot, float bar_width) {
+  IsleBox box = {};
+  box.y = 0;
+  box.height = HEIGHT;
+  switch (slot) {
+  case IsleTitleBarSlot_Mode:
+    box.x = 0;
+    box.width = BUTTON_SIZE;
+    break;
+  case IsleTitleBarSlot_Minimize:
+    box.x = bar_width - 3 * BUTTON_SIZE;
+    box.width = BUTTON_SIZE;
+    break;
+  case IsleTitleBarSlot_Maximize:
+    box.x = bar_width - 2 * BUTTON_SIZE;
+    box.width = BUTTON_SIZE;
+    break;
+  case IsleTitleBarSlot_Close:
+    box.x = bar_width - BUTTON_SIZE;
+    box.width = BUTTON_SIZE;
+    break;
+  case IsleTitleBarSlot_Count:
+    box.height = 0;
+    break;
+  }
+  return box;
+}
+
+static bool isle_title_bar_has_room_for_slots(float bar_width) {
+  return bar_width >= IsleTitleBarSlot_Count * BUTTON_SIZE;
+}
+
+static IsleTitleBarSlot find_isle_title_bar_slot_at_bar_x(float bar_x, float bar_width) {
+  if (!isle_title_bar_has_room_for_slots(bar_width))
+    return IsleTitleBarSlot_Count;
+  for (uint32_t slot = 0; slot < IsleTitleBarSlot_Count; slot++) {
+    IsleBox slot_box = compute_isle_title_bar_slot_box((IsleTitleBarSlot)slot, bar_width);
+    if (bar_x >= slot_box.x && bar_x < slot_box.x + slot_box.width)
+      return (IsleTitleBarSlot)slot;
+  }
+  return IsleTitleBarSlot_Count;
+}
+
+static void run_isle_title_bar_slot_action_on_window(IsleTitleBarSlot slot, const PHLWINDOW &w) {
+  switch (slot) {
+  case IsleTitleBarSlot_Mode:
+    (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_TOGGLE, w);
+    break;
+  case IsleTitleBarSlot_Minimize:
+    (void)Config::Actions::moveToWorkspace(MINIMIZED_WORKSPACE_NAME, true, w);
+    break;
+  case IsleTitleBarSlot_Maximize:
+    (void)Config::Actions::fullscreenWindow(Fullscreen::FSMODE_MAXIMIZED, true, w);
+    break;
+  case IsleTitleBarSlot_Close:
+    (void)Config::Actions::closeWindow(w);
+    break;
+  case IsleTitleBarSlot_Count:
+    break;
+  }
+}
+
+static SP<Render::ITexture>
+create_isle_icon_texture_from_shape(const IsleIconShape *shape, int pixel_size, uint32_t argb) {
+  if (!shape || pixel_size <= 0)
+    return nullptr;
+
+  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixel_size, pixel_size);
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    return nullptr;
+  }
+  cairo_t *cairo = cairo_create(surface);
+
+  cairo_save(cairo);
+  cairo_set_operator(cairo, CAIRO_OPERATOR_CLEAR);
+  cairo_paint(cairo);
+  cairo_restore(cairo);
+
+  cairo_scale(cairo, pixel_size / ICON_VIEWBOX_SIZE, pixel_size / ICON_VIEWBOX_SIZE);
+  cairo_set_source_rgba(
+      cairo, ((argb >> 16) & 0xFF) / 255.0, ((argb >> 8) & 0xFF) / 255.0, (argb & 0xFF) / 255.0,
+      ((argb >> 24) & 0xFF) / 255.0
+  );
+  cairo_set_fill_rule(cairo, CAIRO_FILL_RULE_EVEN_ODD);
+
+  uint32_t point_index = 0;
+  for (uint32_t contour = 0; contour < shape->contour_count; contour++) {
+    uint32_t contour_point_count = shape->contour_point_counts[contour];
+    cairo_move_to(cairo, shape->points[2 * point_index], shape->points[2 * point_index + 1]);
+    for (uint32_t i = 1; i < contour_point_count; i++)
+      cairo_line_to(cairo, shape->points[2 * (point_index + i)], shape->points[2 * (point_index + i) + 1]);
+    cairo_close_path(cairo);
+    point_index += contour_point_count;
+  }
+  cairo_fill(cairo);
+
+  cairo_surface_flush(surface);
+  SP<Render::ITexture> texture = g_pHyprRenderer->createTexture(surface);
+
+  cairo_destroy(cairo);
+  cairo_surface_destroy(surface);
+  return texture;
+}
+
+struct IsleIconTexture {
+  int pixel_size;
+  uint32_t argb;
+  SP<Render::ITexture> texture;
+};
+
+static IsleIconTexture isle_icon_textures[IsleIcon_Count];
+
+static SP<Render::ITexture> get_or_create_isle_icon_texture(IsleIcon icon, int pixel_size, uint32_t argb) {
+  IsleIconTexture *entry = &isle_icon_textures[icon];
+  if (entry->texture && entry->pixel_size == pixel_size && entry->argb == argb)
+    return entry->texture;
+  entry->texture = create_isle_icon_texture_from_shape(&isle_icon_shapes[icon], pixel_size, argb);
+  entry->pixel_size = pixel_size;
+  entry->argb = argb;
+  return entry->texture;
+}
+
+static void release_isle_icon_textures() {
+  for (uint32_t icon = 0; icon < IsleIcon_Count; icon++)
+    isle_icon_textures[icon] = {};
+}
+
+static CHyprColor create_hyprland_color_from_argb_with_alpha_multiplied(uint32_t argb, float alpha_multiplier) {
+  CHyprColor color = CHyprColor((uint64_t)argb);
+  color.a *= alpha_multiplier;
+  return color;
+}
+
+static void add_isle_hyprland_notification_with_text_and_icon(const char *text, eIcons icon) {
+  const std::unordered_map<std::string, std::any> notification = {
+      {"text", std::string(text)},
+      {"time", (uint64_t)5000},
+      {"color", CHyprColor(0)},
+      {"icon", icon}
+  };
+  HyprlandAPI::addNotificationV2(PHANDLE, notification);
+}
+
+class IsleTitleBarDecoration;
+static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(
+    IsleTitleBarDecoration *decoration,
+    const PHLWINDOW &w,
+    const Vector2D &coords
+);
+
+class IsleTitleBarDecoration : public IHyprWindowDecoration {
+public:
+  CBox assigned_geometry;
+  IsleTitleBarSlot pressed_slot = IsleTitleBarSlot_Count;
+  IsleTitleBarSlot hovered_slot = IsleTitleBarSlot_Count;
+  CHyprSignalListener mouse_move_listener;
+
+  IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
+    mouse_move_listener =
+        Event::bus()->m_events.input.mouse.move.listen([this](Vector2D coords, Event::SCallbackInfo &) {
+          update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(this, owningWindow(), coords);
+        });
+  }
+
+  SDecorationPositioningInfo getPositioningInfo() override {
+    uint32_t flag = {};
+    const PHLWINDOW w = owningWindow();
+    if (w && w->isFloating())
+      flag |= IsleWindowFlag_Floating;
+    return request_isle_title_bar_decoration_info(flag);
+  }
+
+  void onPositioningReply(const SDecorationPositioningReply &reply) override {
+    assigned_geometry = reply.assignedGeometry;
+  }
+
+  void draw(
+      Render::CRenderContext &ctx,
+      PHLMONITOR monitor,
+      float const &alpha,
+      const Render::SWindowRenderPresentation &presentation
+  ) override {
+    // TODO-UPDATE-COMMENT: also returns early when the owning window is gone (null)
+    // ---
+    // return early: tiled windows don't get a title bar
+    const PHLWINDOW w = owningWindow();
+    if (!w || !w->isFloating())
+      return;
+
+    CBox box = assigned_geometry;
+    box.translate(g_pDecorationPositioner->getEdgeDefinedPoint(DECORATION_EDGE_TOP, w));
+    box.translate(presentation.workspaceOffset);
+    box.translate(presentation.floatingOffset - monitor->m_position);
+    box.h = HEIGHT;
+
+    const double scale = monitor->scale();
+    const double bar_x = box.x;
+    const double bar_y = box.y;
+    const double bar_width = box.w;
+
+    box.scale(scale).round();
+
+    const bool active = Desktop::focusState()->isWindowActive(w);
+
+    CRectPassElement::SRectData rect;
+    rect.box = box;
+    ThemePaletteSlot background_slot = active ? ThemePaletteSlot_Base01 : ThemePaletteSlot_Base00;
+    rect.color = create_hyprland_color_from_argb_with_alpha_multiplied(isle_theme_palette.argb[background_slot], alpha);
+    rect.round = (int)(CORNER_RADIUS * scale);
+    rect.workspacePresentation = presentation;
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(rect));
+
+    if (!isle_title_bar_has_room_for_slots((float)bar_width))
+      return;
+
+    static const IsleIcon slot_icons[IsleTitleBarSlot_Count] = {
+        IsleIcon_ModeFloating,
+        IsleIcon_Minimize,
+        IsleIcon_Maximize,
+        IsleIcon_Close,
+    };
+
+    const bool maximized = Fullscreen::controller()->isFullscreen(w, Fullscreen::FSMODE_MAXIMIZED);
+    const int icon_pixel_size = (int)std::round(ICON_SIZE * scale);
+    const uint32_t icon_argb = isle_theme_palette.argb[ThemePaletteSlot_Base05];
+    for (uint32_t slot = 0; slot < IsleTitleBarSlot_Count; slot++) {
+      IsleIcon slot_icon = slot_icons[slot];
+      if (slot == IsleTitleBarSlot_Maximize && maximized)
+        slot_icon = IsleIcon_Restore;
+      IsleBox slot_box = compute_isle_title_bar_slot_box((IsleTitleBarSlot)slot, (float)bar_width);
+
+      if (slot == hovered_slot) {
+        const bool pressed = slot == pressed_slot;
+        ThemePaletteSlot highlight_palette_slot = ThemePaletteSlot_Base05;
+        float highlight_alpha = pressed ? PRESSED_SLOT_HIGHLIGHT_ALPHA : HOVERED_SLOT_HIGHLIGHT_ALPHA;
+        if (slot == IsleTitleBarSlot_Close) {
+          highlight_palette_slot = ThemePaletteSlot_Base08;
+          highlight_alpha = pressed ? PRESSED_CLOSE_SLOT_HIGHLIGHT_ALPHA : HOVERED_CLOSE_SLOT_HIGHLIGHT_ALPHA;
+        }
+
+        CBox highlight_box = CBox{bar_x + slot_box.x, bar_y + slot_box.y, slot_box.width, slot_box.height};
+        highlight_box.scale(scale).round();
+
+        CRectPassElement::SRectData highlight;
+        highlight.box = highlight_box;
+        highlight.color = create_hyprland_color_from_argb_with_alpha_multiplied(
+            isle_theme_palette.argb[highlight_palette_slot], highlight_alpha * alpha
+        );
+        highlight.workspacePresentation = presentation;
+        g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(highlight));
+      }
+
+      SP<Render::ITexture> texture = get_or_create_isle_icon_texture(slot_icon, icon_pixel_size, icon_argb);
+      if (!texture)
+        continue;
+
+      double icon_centre_x = bar_x + slot_box.x + slot_box.width / 2.0;
+      double icon_centre_y = bar_y + slot_box.y + slot_box.height / 2.0;
+
+      CTexPassElement::SRenderData icon;
+      icon.tex = texture;
+      icon.box = CBox{
+          std::round(icon_centre_x * scale - icon_pixel_size / 2.0),
+          std::round(icon_centre_y * scale - icon_pixel_size / 2.0),
+          (double)icon_pixel_size,
+          (double)icon_pixel_size,
+      };
+      icon.a = alpha * (active ? 1.0f : INACTIVE_ICON_ALPHA);
+      icon.workspacePresentation = presentation;
+      g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(icon));
+    }
+  }
+
+  eDecorationType getDecorationType() override { return DECORATION_CUSTOM; }
+
+  void updateWindow(PHLWINDOW) override { damageEntire(); }
+
+  void damageEntire() override {
+    const PHLWINDOW w = owningWindow();
+    if (!w)
+      return;
+    CBox box = g_pDecorationPositioner->getWindowDecorationBox(this);
+    box.translate(w->presentation().floatingOffset());
+    g_pHyprRenderer->damageBox(box);
+  }
+
+  bool onInputOnDeco(const eInputType type, const Vector2D &coords, std::any data) override {
+    if (type != INPUT_TYPE_BUTTON)
+      return false;
+
+    const CBox decoration_box = g_pDecorationPositioner->getWindowDecorationBox(this);
+    if (coords.y - decoration_box.y >= HEIGHT)
+      return false;
+
+    PHLWINDOW w = owningWindow();
+    const IPointer::SButtonEvent &event = std::any_cast<const IPointer::SButtonEvent &>(data);
+
+    if (!w)
+      return false;
+
+    const IsleTitleBarSlot slot =
+        find_isle_title_bar_slot_at_bar_x((float)(coords.x - decoration_box.x), (float)decoration_box.w);
+
+    // case when if either of the button is hovered or clicked
+    if (slot != IsleTitleBarSlot_Count) {
+      if (event.button != BTN_LEFT)
+        return true;
+      if (event.state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        pressed_slot = slot;
+        damageEntire();
+        return true;
+      }
+      if (slot != pressed_slot) {
+        if (pressed_slot != IsleTitleBarSlot_Count) {
+          pressed_slot = IsleTitleBarSlot_Count;
+          damageEntire();
+        }
+        return true;
+      }
+      pressed_slot = IsleTitleBarSlot_Count;
+      hovered_slot = IsleTitleBarSlot_Count;
+      damageEntire();
+      run_isle_title_bar_slot_action_on_window(slot, w);
+      return true;
+    }
+
+    // case when none of the buttons are hovered or clicked
+    if (pressed_slot != IsleTitleBarSlot_Count) {
+      pressed_slot = IsleTitleBarSlot_Count;
+      damageEntire();
+    }
+    if (event.button != BTN_LEFT)
+      return true;
+    if (event.state == WL_POINTER_BUTTON_STATE_RELEASED)
+      return true;
+    Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
+    Desktop::windowState()->raise(w);
+    const SP<Layout::ITarget> target = w->layoutTarget();
+    if (target)
+      g_layoutManager->beginDragTarget(target, MBIND_MOVE);
+    return true;
+  }
+
+  eDecorationLayer getDecorationLayer() override { return DECORATION_LAYER_OVER; }
+
+  uint64_t getDecorationFlags() override { return DECORATION_ALLOWS_MOUSE_INPUT; }
+
+  std::string getDisplayName() override { return "Islé"; }
+};
+
+static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(
+    IsleTitleBarDecoration *decoration,
+    const PHLWINDOW &w,
+    const Vector2D &coords
+) {
+  IsleTitleBarSlot slot = IsleTitleBarSlot_Count;
+  if (w && w->isFloating()) {
+    const CBox box = g_pDecorationPositioner->getWindowDecorationBox(decoration);
+    const bool inside_bar = box.containsPoint(coords) && coords.y - box.y < HEIGHT;
+    if (inside_bar) {
+      const PHLWINDOW window_under_cursor = Desktop::viewState()->hitTest().windowAt(
+          coords, Desktop::View::ALLOW_FLOATING | Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS
+      );
+      if (window_under_cursor == w)
+        slot = find_isle_title_bar_slot_at_bar_x((float)(coords.x - box.x), (float)box.w);
+    }
+  }
+  if (slot == IsleTitleBarSlot_Count)
+    decoration->pressed_slot = IsleTitleBarSlot_Count;
+  if (slot == decoration->hovered_slot)
+    return;
+  decoration->hovered_slot = slot;
+  decoration->damageEntire();
+}
+
+static CHyprSignalListener isle_window_open_listener;
+static CHyprSignalListener isle_window_floating_change_listener;
+static CHyprSignalListener isle_config_reloaded_listener;
+
+static void add_isle_window_decoration_on_window_open(const PHLWINDOW &w) {
+  if (w == nullptr)
+    return;
+  HyprlandAPI::addWindowDecoration(PHANDLE, w, makeShared<IsleTitleBarDecoration>(w));
+}
+
+static void recalculate_isle_window_decoration_positioning_on_window_floating_change(const PHLWINDOW &w) {
+  if (w == nullptr)
+    return;
+  g_pDecorationPositioner->forceRecalcFor(w);
+  g_pDecorationPositioner->onWindowUpdate(w);
+}
+
+static void fill_isle_theme_palette_on_config_reload() { theme_palette_fill_from_config_values(&isle_theme_palette); }
+
+APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+  PHANDLE = handle;
+
+  // Mismatched Hyprland Header Check
+  const std::string COMPOSITOR_HASH = __hyprland_api_get_hash();
+  const std::string CLIENT_HASH = __hyprland_api_get_client_hash();
+  if (COMPOSITOR_HASH != CLIENT_HASH) {
+    add_isle_hyprland_notification_with_text_and_icon("[Islé] Hyprland Version Mismatch", ICON_ERROR);
+    throw std::runtime_error("[Islé] Hyprland Version Mismatch");
+  }
+
+  if (!theme_palette_register_config_values(PHANDLE, "plugin:isle")) {
+    add_isle_hyprland_notification_with_text_and_icon(
+        "[Islé] Some theme colours failed to register, using defaults for them", ICON_WARNING
+    );
+  }
+  theme_palette_fill_from_config_values(&isle_theme_palette);
+  isle_config_reloaded_listener =
+      Event::bus()->m_events.config.reloaded.listen(fill_isle_theme_palette_on_config_reload);
+
+  isle_window_open_listener = Event::bus()->m_events.window.open.listen(add_isle_window_decoration_on_window_open);
+  isle_window_floating_change_listener = Event::bus()->m_events.window.floating.listen(
+      recalculate_isle_window_decoration_positioning_on_window_floating_change
+  );
+
+  return {"Islé", "A plugin to add title bars to windows", "ArMonarch", "0.1"};
+}
+
+APICALL EXPORT void PLUGIN_EXIT() {
+  isle_window_open_listener = nullptr;
+  isle_window_floating_change_listener = nullptr;
+  isle_config_reloaded_listener = nullptr;
+  theme_palette_release_config_values();
+  release_isle_icon_textures();
+}
