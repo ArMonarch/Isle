@@ -370,6 +370,14 @@ public:
 
         CRectPassElement::SRectData highlight;
         highlight.box = highlight_box;
+        if (slot == IsleTitleBarSlot_Mode || slot == IsleTitleBarSlot_Close) {
+          const int rounding = (int)(CORNER_RADIUS * scale);
+          highlight.round = rounding;
+          highlight.clipBox = highlight_box;
+          highlight.box.w += rounding;
+          if (slot == IsleTitleBarSlot_Close)
+            highlight.box.x -= rounding;
+        }
         highlight.color = create_hyprland_color_from_argb_with_alpha_multiplied(
             isle_theme_palette.argb[highlight_palette_slot], highlight_alpha * alpha
         );
