@@ -9,6 +9,7 @@
 #include <desktop/state/ViewState.hpp>
 #include <desktop/state/WindowState.hpp>
 #include <desktop/view/window/Window.hpp>
+#include <desktop/view/window/WindowMetadata.hpp>
 #include <desktop/view/window/WindowPresentation.hpp>
 #include <devices/IPointer.hpp>
 #include <event/EventBus.hpp>
@@ -55,40 +56,6 @@ struct IsleBox {
   float height;
 };
 
-// struct IsleWindow {
-//   uintptr_t address;
-//   char title[256];
-//   char app_class[128];
-//   uint32_t flags;
-// };
-
-// static void
-// copy_string_truncated(char *destination, size_t destination_capacity, const char *source, size_t source_length) {
-//   if (source_length < destination_capacity) {
-//     memcpy(destination, source, source_length);
-//     destination[source_length] = 0;
-//     return;
-//   }
-//   memcpy(destination, source, destination_capacity - 4);
-//   memcpy(destination + destination_capacity - 4, "...", 4);
-// }
-
-// static IsleWindow create_isle_window_from_hyprland_window(const PHLWINDOW &w) {
-//   if (!w)
-//     return {};
-//   IsleWindow window = {};
-//   window.address = (uintptr_t)w.get();
-//   const std::string &title = w->metadata().title();
-//   const std::string &app_class = w->metadata().appID();
-//   copy_string_truncated(window.title, sizeof(window.title), title.data(), title.size());
-//   copy_string_truncated(window.app_class, sizeof(window.app_class), app_class.data(), app_class.size());
-//   if (w->isFloating())
-//     window.flags |= IsleWindowFlag_Floating;
-//   if (Desktop::focusState()->isWindowActive(w))
-//     window.flags |= IsleWindowFlag_Active;
-//   return window;
-// }
-
 inline HANDLE PHANDLE = nullptr;
 
 static inline const uint32_t CORNER_RADIUS = 3;
@@ -96,12 +63,16 @@ static inline const uint32_t HEIGHT = 24;
 static inline const uint32_t GAP = 3;
 static inline const uint32_t ICON_SIZE = 16;
 static inline const uint32_t BUTTON_SIZE = 32;
+static inline const uint32_t TITLE_FONT_SIZE = 12;
+static inline const uint32_t TITLE_PADDING = 8;
+static inline const uint32_t TITLE_MIN_WIDTH = 32;
 static inline const float INACTIVE_ICON_ALPHA = 0.5f;
 static inline const float HOVERED_SLOT_HIGHLIGHT_ALPHA = 0.10f;
 static inline const float PRESSED_SLOT_HIGHLIGHT_ALPHA = 0.18f;
 static inline const float HOVERED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 1.0f;
 static inline const float PRESSED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 0.85f;
 static inline const char *MINIMIZED_WORKSPACE_NAME = "special:minimized";
+static inline const char *MINIMIZED_ORIGIN_TAG_PREFIX = "isle-minimized-from:";
 
 static ThemePalette isle_theme_palette;
 
@@ -151,6 +122,19 @@ static bool isle_title_bar_has_room_for_slots(float bar_width) {
   return bar_width >= IsleTitleBarSlot_Count * BUTTON_SIZE;
 }
 
+static IsleBox compute_isle_title_bar_title_box(float bar_width) {
+  IsleBox box = {};
+  box.x = BUTTON_SIZE + TITLE_PADDING;
+  box.y = 0;
+  box.width = bar_width - IsleTitleBarSlot_Count * BUTTON_SIZE - 2 * TITLE_PADDING;
+  box.height = HEIGHT;
+  return box;
+}
+
+static bool isle_title_bar_has_room_for_title(float bar_width) {
+  return compute_isle_title_bar_title_box(bar_width).width >= TITLE_MIN_WIDTH;
+}
+
 static IsleTitleBarSlot find_isle_title_bar_slot_at_bar_x(float bar_x, float bar_width) {
   if (!isle_title_bar_has_room_for_slots(bar_width))
     return IsleTitleBarSlot_Count;
@@ -167,9 +151,18 @@ static void run_isle_title_bar_slot_action_on_window(IsleTitleBarSlot slot, cons
   case IsleTitleBarSlot_Mode:
     (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_TOGGLE, w);
     break;
-  case IsleTitleBarSlot_Minimize:
+  case IsleTitleBarSlot_Minimize: {
+    if (!w->m_workspace)
+      break;
+    const std::string origin_workspace_address = w->m_workspace->addressableName();
+    if (origin_workspace_address == MINIMIZED_WORKSPACE_NAME)
+      break;
     (void)Config::Actions::moveToWorkspace(MINIMIZED_WORKSPACE_NAME, true, w);
+    if (!w->m_workspace || w->m_workspace->addressableName() != MINIMIZED_WORKSPACE_NAME)
+      break;
+    (void)Config::Actions::tag(std::string("+") + MINIMIZED_ORIGIN_TAG_PREFIX + origin_workspace_address, w);
     break;
+  }
   case IsleTitleBarSlot_Maximize:
     (void)Config::Actions::fullscreenWindow(Fullscreen::FSMODE_MAXIMIZED, true, w);
     break;
@@ -230,6 +223,13 @@ struct IsleIconTexture {
   SP<Render::ITexture> texture;
 };
 
+struct IsleTitleTexture {
+  int font_pixel_size;
+  int max_pixel_width;
+  uint32_t argb;
+  SP<Render::ITexture> texture;
+};
+
 static IsleIconTexture isle_icon_textures[IsleIcon_Count];
 
 static SP<Render::ITexture> get_or_create_isle_icon_texture(IsleIcon icon, int pixel_size, uint32_t argb) {
@@ -255,10 +255,7 @@ static CHyprColor create_hyprland_color_from_argb_with_alpha_multiplied(uint32_t
 
 static void add_isle_hyprland_notification_with_text_and_icon(const char *text, eIcons icon) {
   const std::unordered_map<std::string, std::any> notification = {
-      {"text", std::string(text)},
-      {"time", (uint64_t)5000},
-      {"color", CHyprColor(0)},
-      {"icon", icon}
+      {"text", std::string(text)}, {"time", (uint64_t)5000}, {"color", CHyprColor(0)}, {"icon", icon}
   };
   HyprlandAPI::addNotificationV2(PHANDLE, notification);
 }
@@ -276,12 +273,20 @@ public:
   IsleTitleBarSlot pressed_slot = IsleTitleBarSlot_Count;
   IsleTitleBarSlot hovered_slot = IsleTitleBarSlot_Count;
   CHyprSignalListener mouse_move_listener;
+  CHyprSignalListener title_change_listener;
+  IsleTitleTexture title_texture = {};
 
   IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
     mouse_move_listener =
         Event::bus()->m_events.input.mouse.move.listen([this](Vector2D coords, Event::SCallbackInfo &) {
           update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(this, owningWindow(), coords);
         });
+    title_change_listener = Event::bus()->m_events.window.title.listen([this](const PHLWINDOW &changed_window) {
+      if (changed_window != owningWindow())
+        return;
+      title_texture.texture = nullptr;
+      damageEntire();
+    });
   }
 
   SDecorationPositioningInfo getPositioningInfo() override {
@@ -391,6 +396,45 @@ public:
       icon.workspacePresentation = presentation;
       g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(icon));
     }
+
+    if (!isle_title_bar_has_room_for_title((float)bar_width))
+      return;
+    const std::string &title = w->metadata().title();
+    if (title.empty())
+      return;
+
+    const IsleBox title_box = compute_isle_title_bar_title_box((float)bar_width);
+    const int title_font_pixel_size = (int)std::round(TITLE_FONT_SIZE * scale);
+    const int title_max_pixel_width = (int)std::floor(title_box.width * scale) - 2;
+    const uint32_t title_argb = isle_theme_palette.argb[ThemePaletteSlot_Base05];
+
+    if (!title_texture.texture || title_texture.font_pixel_size != title_font_pixel_size ||
+        title_texture.max_pixel_width != title_max_pixel_width || title_texture.argb != title_argb) {
+      title_texture.texture = g_pHyprRenderer->renderText(
+          title, CHyprColor((uint64_t)title_argb), title_font_pixel_size, false, "", title_max_pixel_width, 600
+      );
+      title_texture.font_pixel_size = title_font_pixel_size;
+      title_texture.max_pixel_width = title_max_pixel_width;
+      title_texture.argb = title_argb;
+    }
+    if (!title_texture.texture)
+      return;
+
+    const Vector2D title_pixel_size = title_texture.texture->m_size;
+    const double title_left = bar_x + title_box.x;
+    const double title_centre_y = bar_y + title_box.y + title_box.height / 2.0;
+
+    CTexPassElement::SRenderData title_text;
+    title_text.tex = title_texture.texture;
+    title_text.box = CBox{
+        std::round(title_left * scale),
+        std::round(title_centre_y * scale - title_pixel_size.y / 2.0),
+        title_pixel_size.x,
+        title_pixel_size.y,
+    };
+    title_text.a = alpha * (active ? 1.0f : INACTIVE_ICON_ALPHA);
+    title_text.workspacePresentation = presentation;
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(title_text));
   }
 
   eDecorationType getDecorationType() override { return DECORATION_CUSTOM; }
@@ -415,10 +459,13 @@ public:
       return false;
 
     PHLWINDOW w = owningWindow();
-    const IPointer::SButtonEvent &event = std::any_cast<const IPointer::SButtonEvent &>(data);
+    const IPointer::SButtonEvent *button_event = std::any_cast<IPointer::SButtonEvent>(&data);
 
-    if (!w)
+    if (!w || !button_event)
       return false;
+    if (Fullscreen::controller()->getFullscreenModes(w).internal == Fullscreen::FSMODE_FULLSCREEN)
+      return false;
+    const IPointer::SButtonEvent &event = *button_event;
 
     const IsleTitleBarSlot slot =
         find_isle_title_bar_slot_at_bar_x((float)(coords.x - decoration_box.x), (float)decoration_box.w);

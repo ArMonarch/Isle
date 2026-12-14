@@ -30,10 +30,62 @@
           inputs',
           ...
         }:
+        let
+          isleBuildInputs = [
+            pkgs.hyprland
+            pkgs.aquamarine
+            pkgs.hyprcursor
+            pkgs.hyprgraphics
+            pkgs.hyprlang
+            pkgs.hyprutils
+            pkgs.wayland
+            pkgs.libxkbcommon
+            pkgs.libinput
+            pkgs.xcbutilwm
+            pkgs.xcbutilerrors
+            pkgs.glslang
+          ];
+
+          isle = pkgs.clangStdenv.mkDerivation (finalAttrs: {
+            pname = "islé";
+            name = "isle-${finalAttrs.version}";
+            version = "0.1";
+            src = ./.;
+
+            nativeBuildInputs = with pkgs; [
+              meson
+              ninja
+              pkg-config
+            ];
+
+            buildInputs = isleBuildInputs;
+
+            hardeningDisable = [ "fortify" ];
+
+            env.LANG = "C.UTF-8";
+
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 libislé.so $out/lib/libislé.so
+              runHook postInstall
+            '';
+
+            meta = {
+              description = "Islé, a floating island-style title bar plugin for Hyprland";
+              homepage = "https://github.com/ArMonarch/Isle";
+              platforms = lib.platforms.linux;
+            };
+          });
+        in
         {
           _module.args.pkgs = import inputs.nixpkgs {
             inherit system;
             overlays = [ inputs.hyprland.overlays.hyprland-packages ];
+          };
+
+          packages = {
+            "islé" = isle;
+            default = isle;
           };
 
           devShells.default = pkgs.mkShell.override { stdenv = pkgs.clangStdenv; } {
@@ -44,20 +96,7 @@
               clang-tools
             ];
 
-            buildInputs = [
-              pkgs.hyprland
-              pkgs.aquamarine
-              pkgs.hyprcursor
-              pkgs.hyprgraphics
-              pkgs.hyprlang
-              pkgs.hyprutils
-              pkgs.wayland
-              pkgs.libxkbcommon
-              pkgs.libinput
-              pkgs.xcbutilwm
-              pkgs.xcbutilerrors
-              pkgs.glslang
-            ];
+            buildInputs = isleBuildInputs;
 
             hardeningDisable = [ "fortify" ];
 
