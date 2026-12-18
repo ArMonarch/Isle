@@ -560,7 +560,8 @@ static void add_isle_window_decoration_on_window_open(const PHLWINDOW &w) {
   HyprlandAPI::addWindowDecoration(PHANDLE, w, makeShared<IsleTitleBarDecoration>(w));
 }
 
-static void recalculate_isle_window_decoration_positioning_on_window_floating_change(const PHLWINDOW &w) {
+// recalculate_isle_window_decoration_positioning_on_window_floating_change
+static void update_isle_window_decoration_on_window_floating_change(const PHLWINDOW &w) {
   if (w == nullptr)
     return;
   g_pDecorationPositioner->forceRecalcFor(w);
@@ -590,9 +591,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
       Event::bus()->m_events.config.reloaded.listen(fill_isle_theme_palette_on_config_reload);
 
   isle_window_open_listener = Event::bus()->m_events.window.open.listen(add_isle_window_decoration_on_window_open);
-  isle_window_floating_change_listener = Event::bus()->m_events.window.floating.listen(
-      recalculate_isle_window_decoration_positioning_on_window_floating_change
-  );
+  isle_window_floating_change_listener =
+      Event::bus()->m_events.window.floating.listen(update_isle_window_decoration_on_window_floating_change);
 
   return {"Islé", "A plugin to add title bars to windows", "ArMonarch", "0.2"};
 }
