@@ -4,6 +4,7 @@
 #include <cmath>
 #include <config/shared/actions/ConfigActions.hpp>
 #include <cstdint>
+#include <cstring>
 #include <desktop/DesktopTypes.hpp>
 #include <desktop/state/FocusState.hpp>
 #include <desktop/state/ViewState.hpp>
@@ -62,6 +63,7 @@ static inline const uint32_t CORNER_RADIUS = 3;
 static inline const uint32_t HEIGHT = 24;
 static inline const uint32_t GAP = 3;
 static inline const uint32_t ICON_SIZE = 16;
+static inline const uint32_t ICON_TEXTURE_SIZES_PER_ICON = 4;
 static inline const uint32_t BUTTON_SIZE = 32;
 static inline const uint32_t TITLE_FONT_SIZE = 12;
 static inline const uint32_t TITLE_PADDING = 8;
@@ -219,7 +221,7 @@ create_isle_icon_texture_from_shape(const IsleIconShape *shape, int pixel_size, 
 
 struct IsleIconTexture {
   int pixel_size;
-  uint32_t argb;
+  uint64_t last_use;
   SP<Render::ITexture> texture;
 };
 
@@ -230,21 +232,32 @@ struct IsleTitleTexture {
   SP<Render::ITexture> texture;
 };
 
-static IsleIconTexture isle_icon_textures[IsleIcon_Count];
+static IsleIconTexture isle_icon_textures[IsleIcon_Count][ICON_TEXTURE_SIZES_PER_ICON];
+static uint64_t isle_icon_texture_use_count;
 
+// get_or_create_isle_icon_texture_replacing_least_recently_used_size
 static SP<Render::ITexture> get_or_create_isle_icon_texture(IsleIcon icon, int pixel_size, uint32_t argb) {
-  IsleIconTexture *entry = &isle_icon_textures[icon];
-  if (entry->texture && entry->pixel_size == pixel_size && entry->argb == argb)
-    return entry->texture;
-  entry->texture = create_isle_icon_texture_from_shape(&isle_icon_shapes[icon], pixel_size, argb);
-  entry->pixel_size = pixel_size;
-  entry->argb = argb;
-  return entry->texture;
+  IsleIconTexture *entries = isle_icon_textures[icon];
+  IsleIconTexture *least_recently_used = &entries[0];
+  isle_icon_texture_use_count++;
+  for (uint32_t i = 0; i < ICON_TEXTURE_SIZES_PER_ICON; i++) {
+    if (entries[i].texture && entries[i].pixel_size == pixel_size) {
+      entries[i].last_use = isle_icon_texture_use_count;
+      return entries[i].texture;
+    }
+    if (entries[i].last_use < least_recently_used->last_use)
+      least_recently_used = &entries[i];
+  }
+  least_recently_used->texture = create_isle_icon_texture_from_shape(&isle_icon_shapes[icon], pixel_size, argb);
+  least_recently_used->pixel_size = pixel_size;
+  least_recently_used->last_use = isle_icon_texture_use_count;
+  return least_recently_used->texture;
 }
 
 static void release_isle_icon_textures() {
   for (uint32_t icon = 0; icon < IsleIcon_Count; icon++)
-    isle_icon_textures[icon] = {};
+    for (uint32_t i = 0; i < ICON_TEXTURE_SIZES_PER_ICON; i++)
+      isle_icon_textures[icon][i] = {};
 }
 
 static CHyprColor create_hyprland_color_from_argb_with_alpha_multiplied(uint32_t argb, float alpha_multiplier) {
@@ -568,7 +581,14 @@ static void update_isle_window_decoration_on_window_floating_change(const PHLWIN
   g_pDecorationPositioner->onWindowUpdate(w);
 }
 
-static void fill_isle_theme_palette_on_config_reload() { theme_palette_fill_from_config_values(&isle_theme_palette); }
+static void fill_isle_theme_palette_and_release_icon_textures_if_changed_on_config_reload() {
+  ThemePalette palette;
+  theme_palette_fill_from_config_values(&palette);
+  if (memcmp(&palette, &isle_theme_palette, sizeof(palette)) == 0)
+    return;
+  isle_theme_palette = palette;
+  release_isle_icon_textures();
+}
 
 APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
   PHANDLE = handle;
@@ -587,8 +607,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     );
   }
   theme_palette_fill_from_config_values(&isle_theme_palette);
-  isle_config_reloaded_listener =
-      Event::bus()->m_events.config.reloaded.listen(fill_isle_theme_palette_on_config_reload);
+  isle_config_reloaded_listener = Event::bus()->m_events.config.reloaded.listen(
+      fill_isle_theme_palette_and_release_icon_textures_if_changed_on_config_reload
+  );
 
   isle_window_open_listener = Event::bus()->m_events.window.open.listen(add_isle_window_decoration_on_window_open);
   isle_window_floating_change_listener =

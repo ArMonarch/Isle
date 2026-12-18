@@ -122,6 +122,17 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - A breakpoint with no "already hit" line had 0 hits.
 - `count.txt` goes in a temporary directory, not the repo.
 - The first agent to use the recipe confirms it on the nested instance.
+- **Confirmed variant (T4).** `ptrace_scope` is 1 on the NixOS machine, so `gdb -p` fails. Start the nested Hyprland under gdb instead, with pending breakpoints, one phase per `SIGUSR1` (counts are cumulative; subtract the previous phase):
+  ```sh
+  nix develop -c sh -c 'setsid nix shell nixpkgs#gdb -c gdb -batch \
+    -ex "set breakpoint pending on" -ex "handle all nostop noprint pass" -ex "handle SIGUSR1 stop print nopass" \
+    -ex "break <location 1>" -ex "ignore 1 100000000" \
+    -ex run -ex "info breakpoints" -ex continue -ex "info breakpoints" -ex continue -ex kill \
+    --args "$ISLE_HYPRLAND" -c "$PWD/test/hyprland.lua" < /dev/null > <tmp>/count.txt 2>&1 &'
+  hyprctl instances                      # the nested pid is the one to signal
+  # phase actions, then: kill -USR1 <pid>; grep 'already hit' <tmp>/count.txt | tail
+  ```
+  Add one `-ex "info breakpoints" -ex continue` pair per phase.
 
 ## Tasks
 
@@ -212,7 +223,27 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - **Review:** read fully
 - **Depends on:** T1
 - **Parallel:** no
-- **Status:** todo
+- **Status:** done (on `feat/raster-caches`)
+- **Summary:** `isle_icon_textures` is now `[IsleIcon_Count][4]` entries keyed by pixel size, with a use counter for least-recently-used replacement; colour is no longer a key.
+  `config.reloaded` fills a new palette, `memcmp`s it with the current one, and only on a change stores it and clears the icon cache. `theme.cpp` is unchanged.
+- **Verify (result):** BUILD passes. STATIC: `flake.lock` unchanged, no STL containers added, and the only `//` line is the owner's earlier rename comment from T2. NESTED with two floating decorated windows, under the gdb counting recipe below (breakpoints on `create_isle_icon_texture_from_shape` and, to prove the bars redrew, on the cache lookup):
+  - first draw after load: 4 creates (one per icon drawn: Mode, Minimize, Maximize, Close);
+  - `scale` 1 → 2 in `test/hyprland.lua`: 4 creates, 152 lookups;
+  - `scale` 2 → 1: 0 creates, 152 lookups (AC15);
+  - `hyprctl -i <instance> reload` with no change: 0 creates, 96 lookups;
+  - `base05` changed: 4 creates, 144 lookups. The reload already redraws the bars, so no other action was needed.
+  `test/hyprland.lua` was restored afterwards.
+- **Notes:**
+  - The COUNT recipe as written fails here: `kernel.yama.ptrace_scope` is 1, so `gdb -p` gets "ptrace: Operation not permitted". Starting the nested Hyprland as gdb's child works; the recipe now has that variant.
+  - `nested-hyprland.sh` leaves a second `Hyprland` process per instance (a child that outlives the main one and ignores SIGTERM); it needed `kill -9` after the instance exited.
+  - Windows open before `plugin load` get no decoration (v0.2 behaviour), so the terminal started by the config has no bar; open new ones after loading.
+  - Hyprland reuses a closed window's address for the next one, so an address in notes may point at a different window later.
+  - The title texture is still keyed by colour; T5 replaces it.
+- **Harness:** AGENTS.md could say that `ptrace_scope` is 1 on this machine, so gdb must start Hyprland rather than attach to it.
+- **Review findings:** the adversarial review found the cache, the scale 1 → 2 → 1 path, the no-change reload and `PLUGIN_EXIT` correct. Left as they are (owner decision):
+  - the lookup keeps its short name, `get_or_create_isle_icon_texture`, with the long name in the owner's comment above it;
+  - a failed rasterization is stored as the newest entry, so repeated failures at one size push out good entries; it needs `create_isle_icon_texture_from_shape` to fail;
+  - `argb` is still a parameter of the lookup but not a key; the only caller always passes `base05`.
 
 #### T5. Keep a full and a truncated title texture
 
