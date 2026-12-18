@@ -346,7 +346,15 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - **Review:** read fully
 - **Depends on:** none (it touches `src/main.cpp`, so it does not run alongside T4–T9)
 - **Parallel:** no
-- **Status:** todo
+- **Status:** done (written by the owner, committed on `main` after T4)
+- **Summary:** `window_exists_and_is_floating_and_is_not_tagged_to_hide_isle_title_bar` replaces the three `isFloating()` tests, and a `window.updateRules` listener runs the same positioner recalculation as the floating-change listener.
+  The tag in the code is `no-isle-decorations` (plural), not the `no-isle-decoration` this task's text uses.
+- **Verify (result):** BUILD passes on top of T4. The NESTED steps were not run by an agent.
+- **Review findings:** the adversarial review read the code against Hyprland's source without running it. Left as they are (owner decision):
+  - the rules listener recalculates positioning but damages nothing, so a bar may not repaint when a tag is removed by rule re-evaluation instead of the `tag` action (not confirmed at runtime);
+  - Hyprland sends no `updateRules` for a hidden or unmapped window, so a tag changed while hidden is seen only at the next resize or float toggle;
+  - `isTagged` builds two heap strings per call and now runs on every mouse move, draw and positioning request, and `updateRules` also fires on focus, title, fullscreen and workspace changes;
+  - `test/hyprland.lua` tags no window, and the Lua form of a window rule was not written down.
 
 ## Final acceptance pass
 

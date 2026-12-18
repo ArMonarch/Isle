@@ -75,6 +75,7 @@ static inline const float HOVERED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 1.0f;
 static inline const float PRESSED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 0.85f;
 static inline const char *MINIMIZED_WORKSPACE_NAME = "special:minimized";
 static inline const char *MINIMIZED_ORIGIN_TAG_PREFIX = "isle-minimized-from:";
+static inline const char *NO_DECORATIONS_TAG = "no-isle-decorations";
 
 static ThemePalette isle_theme_palette;
 
@@ -122,6 +123,12 @@ static IsleBox compute_isle_title_bar_slot_box(IsleTitleBarSlot slot, float bar_
 
 static bool isle_title_bar_has_room_for_slots(float bar_width) {
   return bar_width >= IsleTitleBarSlot_Count * BUTTON_SIZE;
+}
+
+static bool window_exists_and_is_floating_and_is_not_tagged_to_hide_isle_title_bar(const PHLWINDOW &w) {
+  if (w && w->isFloating() && !(w->m_ruleApplicator->m_tagKeeper.isTagged(NO_DECORATIONS_TAG)))
+    return true;
+  return false;
 }
 
 static IsleBox compute_isle_title_bar_title_box(float bar_width) {
@@ -305,7 +312,7 @@ public:
   SDecorationPositioningInfo getPositioningInfo() override {
     uint32_t flag = {};
     const PHLWINDOW w = owningWindow();
-    if (w && w->isFloating())
+    if (window_exists_and_is_floating_and_is_not_tagged_to_hide_isle_title_bar(w))
       flag |= IsleWindowFlag_Floating;
     return request_isle_title_bar_decoration_info(flag);
   }
@@ -321,10 +328,11 @@ public:
       const Render::SWindowRenderPresentation &presentation
   ) override {
     // TODO-UPDATE-COMMENT: also returns early when the owning window is gone (null)
+    // TODO-UPDATE-COMMENT: also returns early for floating windows tagged to hide the title bar
     // ---
     // return early: tiled windows don't get a title bar
     const PHLWINDOW w = owningWindow();
-    if (!w || !w->isFloating())
+    if (!window_exists_and_is_floating_and_is_not_tagged_to_hide_isle_title_bar(w))
       return;
 
     CBox box = assigned_geometry;
@@ -544,7 +552,7 @@ static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_curs
     const Vector2D &coords
 ) {
   IsleTitleBarSlot slot = IsleTitleBarSlot_Count;
-  if (w && w->isFloating()) {
+  if (window_exists_and_is_floating_and_is_not_tagged_to_hide_isle_title_bar(w)) {
     const CBox box = g_pDecorationPositioner->getWindowDecorationBox(decoration);
     const bool inside_bar = box.containsPoint(coords) && coords.y - box.y < HEIGHT;
     if (inside_bar) {
@@ -566,6 +574,7 @@ static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_curs
 static CHyprSignalListener isle_window_open_listener;
 static CHyprSignalListener isle_window_floating_change_listener;
 static CHyprSignalListener isle_config_reloaded_listener;
+static CHyprSignalListener isle_window_rules_updated_listener;
 
 static void add_isle_window_decoration_on_window_open(const PHLWINDOW &w) {
   if (w == nullptr)
@@ -573,8 +582,10 @@ static void add_isle_window_decoration_on_window_open(const PHLWINDOW &w) {
   HyprlandAPI::addWindowDecoration(PHANDLE, w, makeShared<IsleTitleBarDecoration>(w));
 }
 
+// TODO-UPDATE-COMMENT: the procedure now also runs on a window rules change
+// ---
 // recalculate_isle_window_decoration_positioning_on_window_floating_change
-static void update_isle_window_decoration_on_window_floating_change(const PHLWINDOW &w) {
+static void update_isle_window_decoration_on_window_floating_change_or_rules_change(const PHLWINDOW &w) {
   if (w == nullptr)
     return;
   g_pDecorationPositioner->forceRecalcFor(w);
@@ -607,13 +618,17 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     );
   }
   theme_palette_fill_from_config_values(&isle_theme_palette);
+
   isle_config_reloaded_listener = Event::bus()->m_events.config.reloaded.listen(
       fill_isle_theme_palette_and_release_icon_textures_if_changed_on_config_reload
   );
-
   isle_window_open_listener = Event::bus()->m_events.window.open.listen(add_isle_window_decoration_on_window_open);
-  isle_window_floating_change_listener =
-      Event::bus()->m_events.window.floating.listen(update_isle_window_decoration_on_window_floating_change);
+  isle_window_floating_change_listener = Event::bus()->m_events.window.floating.listen(
+      update_isle_window_decoration_on_window_floating_change_or_rules_change
+  );
+  isle_window_rules_updated_listener = Event::bus()->m_events.window.updateRules.listen(
+      update_isle_window_decoration_on_window_floating_change_or_rules_change
+  );
 
   return {"Islé", "A plugin to add title bars to windows", "ArMonarch", "0.2"};
 }
@@ -621,6 +636,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 APICALL EXPORT void PLUGIN_EXIT() {
   isle_window_open_listener = nullptr;
   isle_window_floating_change_listener = nullptr;
+  isle_window_rules_updated_listener = nullptr;
   isle_config_reloaded_listener = nullptr;
   theme_palette_release_config_values();
   release_isle_icon_textures();
