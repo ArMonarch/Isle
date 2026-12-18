@@ -1,0 +1,326 @@
+# PLAN: Islé performance and behaviour pass
+
+Source of truth: `SPEC.md`. Baseline (v0.2): commit `a013ddb`. Hyprland revision: `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`.
+
+## Overview
+
+Seven tasks on three stacked branches, in this order (T2 and T3 were dropped, see "Decisions after planning"):
+
+| Branch | Tasks | Covers |
+|---|---|---|
+| `chore/test-harness` | T1 | R8 |
+| ~~`feat/floating-only-decorations`~~ | ~~T2, T3~~ | dropped: R1 is not implemented |
+| `feat/raster-caches` | T4, T5, T6 | R3, R2, R4 |
+| `feat/minimize-restore` | T7, T8, T9 | R6, R5, scope item 9 |
+
+- Almost every task edits `src/main.cpp`, so the tasks run one after another and each branch starts from the tip of the previous one.
+- R7 (unload) is not a task of its own. Each task releases what it adds in `PLUGIN_EXIT`.
+- A final acceptance pass (AC1–23, with the owner at the pointer) follows T9. It produces no commit.
+- Nothing in this plan was built or run. This checkout is on macOS, which has no `hyprctl` and cannot build the plugin.
+
+## Decisions after planning
+
+- **Decorations stay on every window (owner, after T2's review).** A tiled window keeps a zero-height decoration, as in v0.2. T2 and T3 are dropped and SPEC R1 is not implemented.
+  - **Why:** Hyprland changes floating state without emitting `window.floating` in four cases: a swap of a tiled and a floating window, a group toggle (only the active member is reported), a window joining a group, and the Dwindle and Master layouts forcing a too-big window to float. A floating-only decoration would miss each of them. A decoration on every window asks `isFloating()` each time it is positioned or drawn, so it needs no event.
+  - **Cost kept:** each window's mouse-move listener still runs on every pointer motion, tiled windows included, with an early exit for tiled ones.
+  - **Spec parts this supersedes:** R1, the "Mode click removes the bar" rules, AC7, AC8 and the "no bar" part of AC9, and scope item 1. Open question 6 no longer applies: the tiled guards stay.
+  - **T4 and T6:** "every Islé decoration" now includes the zero-height ones on tiled windows. Damaging them is harmless.
+  - `feat/raster-caches` now starts from `chore/test-harness`.
+
+## Open questions
+
+Decide these before work starts.
+
+1. **Where do the task agents run?** Every Verify command needs the NixOS machine, inside a running Hyprland session. This macOS checkout can only edit files. Confirm that the tasks will be run there.
+2. **Do the task commits count as "explicitly told"?** Your rules make each task one commit; AGENTS.md says never commit unless told. I assume that starting a task authorises its one commit, with no push. Confirm, and confirm the branch names above.
+3. **Minimize needs a real click.** Islé's minimize has no trigger other than a click on the Minimize slot, so an agent cannot run AC17, AC19 or AC21 alone. The spec's list of owner-at-pointer steps omits them. Options:
+   - **(a, recommended)** The agent verifies T7 and T9 with a stand-in for minimize (a silent move to `special:minimized` plus the tag, over `hyprctl eval`), and you do the real clicks in the final acceptance pass. The stand-in cannot test the minimize order (AC19) or the leftover-tag cleanup (AC21), so T7 and the no-argument path of T9 are "read fully".
+   - (b) Allow a pointer-injection tool, run ad hoc with `nix shell` (for example `wlrctl` or `ydotool`). This is a new verification-only dependency, and I have not checked that it works on the nested instance.
+   - Hyprland has a cursor-move action, `hl.dsp.cursor.move({ x, y })`. It may be enough to drive hover (AC7, AC10, AC14) without you, but I did not check that it emits the mouse-move event, and it cannot click.
+4. **Where do the verify recipes live?** The gdb hit-count recipe and the static checks are written inline in this file (see "Verify recipes"). The spec adds no test files, so I recommend keeping them inline. The alternative is a new `scripts/` file, which the spec does not list.
+5. **How is the 4096 cap detected (R2)?** R2 says the title "does not fit" when the full texture "hit the 4096 cap". A capped texture is a few pixels under 4096, so its width cannot show that it was capped. I recommend one rule: the title does not fit when the full texture is wider than `W`. The only difference from R2 is for bars between about 4090 and 4096 px wide, which show the title already cut at 4096 instead of re-cutting at `W`.
+6. **Keep the tiled guards?** After T3 a tiled window has no decoration, so the `isFloating()` checks in `getPositioningInfo`, `draw` and the hover handler are no longer reached in normal use. I recommend keeping them: they cost nothing and cover the moment between the float toggle and the removal. Removing them would also remove `IsleWindowFlag_Floating`.
+7. **How does the plugin link Lua (T8)?** If `meson.build` takes the full `lua5_5` dependency, the plugin links its own `liblua`. If that library is static, the plugin would carry a second copy of Lua and run it on Hyprland's `lua_State`. I recommend taking only the headers (meson `partial_dependency(compile_args: true, includes: true)`) and letting Hyprland provide the symbols at load. This is still exactly one new build input.
+8. **Dependencies, for the record.** `lua5_5` is the only new build input (approved in the spec). `gdb` is used ad hoc through `nix shell nixpkgs#gdb` (approved in the spec). Nothing else is added unless you choose 3(b).
+
+## Spec claims checked against Hyprland's source
+
+- **The Lua function survives reload.** `reregisterLuaPluginFns()` runs on every reload (`src/config/lua/ConfigManager.cpp:704`), and registering the same name twice is an error (`:1270`). So T8 adds no re-register on `config.reloaded`; doing so would fail and show the R5 warning on every reload. AC22 still checks it.
+- **Tags are not dynamic.** The spec says tags added by the `tag` action are dynamic. `Config::Actions::tag` calls `applyTag(tag)` with `dynamic = false`, so the tag is stored without a trailing `*`. Removal with `-<stored tag>` works either way. T7 and T8 match by prefix and remove the exact stored string.
+- **Tag access path:** `w->m_ruleApplicator->m_tagKeeper.getTags()`, a `std::set<std::string>`.
+- **Floating at open.** A window floated by a rule already reports `isFloating()` when `window.open` fires (`Window.cpp:1233`, `:1301`, emit at `:1508`). `window.floating` is emitted only from `CLayoutManager::changeFloatingMode`, after the state has changed, so it does not fire for such a window.
+- **Unload order.** `PLUGIN_EXIT` runs first; Hyprland then removes the decorations, and unloads the library after that. A decoration's own textures and listeners are freed in that second step.
+- **`hyprctl decorations <window selector>` exists** (`src/ipc/s1/Commands.cpp`, `decorationRequest`) and prints each decoration's display name. It gives a pointer-free check for R1: "Islé" appears exactly once on a floating window and never on a tiled one.
+- **Workspace lookup by addressable name.** `State::workspaceState()` returns a `State::Workspace::CState`, which has `workspaces()` (the live list) and `find(const STarget &)`. T8 walks `workspaces()` and compares `addressableName()`, which needs no further API.
+
+## Risks
+
+- **Unverified plan.** No command here has been run. The first task on the NixOS machine may show that a recipe needs adjusting; fix the recipe in this file before going on.
+- **The bar must vanish on removal.** `removeDecoration` recalculates the window, but I did not confirm that it damages the old bar area. T3 checks that no stale bar is left on screen (owner's eye in AC8 and AC9).
+- **Restore under a shown special workspace.** Whether a non-silent move hides `special:minimized` when it is shown was not checked. AC18 covers it.
+- **Stacked branches.** A change requested in review of an early branch means rebasing the later ones.
+- The spec's own Risks section applies unchanged.
+
+## Verify recipes
+
+All commands run on the NixOS machine from the repo root.
+
+**BUILD** (every task):
+
+```sh
+nix develop -c sh -c 'meson setup build --wipe && ninja -C build'
+```
+
+**STATIC** (every task that touches `src/`, `flake.nix` or `flake.lock`):
+
+```sh
+git diff --quiet a013ddb -- flake.lock
+! git diff a013ddb -- src | grep -E '^\+' | grep -E 'std::(vector|map|unordered_map|set|list|deque)'
+git diff a013ddb -- src | grep -E '^\+[^+]' | grep '//'
+```
+
+The last command must print only `TODO-UPDATE-COMMENT` markers, their `// ---` lines, or comments that already exist in `a013ddb`'s `src/`.
+
+**NESTED** (start a nested instance and load the plugin):
+
+```sh
+nix develop -c scripts/nested-hyprland.sh        # prints "pid: <pid>"
+hyprctl instances                                # find the nested <instance>
+hyprctl -i <instance> plugin load "$PWD/build/libislé.so"
+hyprctl -i <instance> eval 'hl.exec_cmd("ghostty --gtk-single-instance=false")'
+hyprctl -i <instance> clients -j
+hyprctl -i <instance> decorations address:<address>     # prints "none" for an unknown window
+```
+
+**ACTIONS** (window actions over `hyprctl -i <instance> eval '<lua>'`; `W` is `window = "address:<address>"`). The names come from Hyprland's `LuaBindingsDispatchers.cpp`; the first agent to use one confirms the argument form.
+
+| Action | Lua |
+|---|---|
+| Toggle floating | `hl.dispatch(hl.dsp.window.float({ action = "toggle", W }))` |
+| Resize by a step | `hl.dispatch(hl.dsp.window.resize({ x = -40, y = 0, relative = true, W }))` |
+| Add or remove a tag | `hl.dispatch(hl.dsp.window.tag({ tag = "+isle-minimized-from:2", W }))` (`-` removes) |
+| Move silently to a workspace | `hl.dispatch(hl.dsp.window.move({ workspace = "special:minimized", follow = false, W }))` |
+| Switch workspace | `hl.dispatch(hl.dsp.focus({ workspace = "2" }))` |
+| Spawn a terminal | `hl.exec_cmd("ghostty --gtk-single-instance=false")` |
+
+**STAND-IN** for a Minimize click: the silent move to `special:minimized`, then the `+isle-minimized-from:<ws>` tag. It writes no minimize record.
+
+**COUNT** (breakpoint hits over a period, without stopping Hyprland and without a person at gdb):
+
+```sh
+nix shell nixpkgs#gdb -c gdb -p <pid> -batch \
+  -ex 'handle SIGUSR1 stop nopass' \
+  -ex 'break <location 1>' -ex 'ignore 1 100000000' \
+  -ex 'break <location 2>' -ex 'ignore 2 100000000' \
+  -ex 'continue' -ex 'info breakpoints' -ex 'detach' > count.txt &
+# do the actions, then:
+kill -USR1 <pid>; wait; grep 'already hit' count.txt
+```
+
+- Each breakpoint gets its own `ignore`, so none of them stops the process while gdb still counts the hits. `SIGUSR1` sent to Hyprland ends the `continue`; `nopass` keeps the signal from reaching Hyprland.
+- This differs from the spec's `commands … silent; continue; end`, which gives the same counts but needs a person to interrupt gdb.
+- A breakpoint with no "already hit" line had 0 hits.
+- `count.txt` goes in a temporary directory, not the repo.
+- The first agent to use the recipe confirms it on the nested instance.
+
+## Tasks
+
+### Branch `chore/test-harness`
+
+#### T1. Add the guarded palette block to the test config
+
+- **Branch:** `chore/test-harness`
+- **What and why:** `test/hyprland.lua` gains the R8 palette block: `if hl.get_config("plugin.isle.base00") ~= nil then hl.config({ plugin = { isle = { ... } } }) end`, with values like `"0xff282828"` and at least `base01` set. Later tasks change this value to test a palette change (AC16). Nothing else in the file changes, and no binds are added.
+- **Files:** `test/hyprland.lua`
+- **Verify:** NESTED, then `hyprctl -i <instance> configerrors` reports no errors, and `hyprctl -i <instance> getoption plugin:isle:base01` shows the value set in the file. Run `configerrors` once before `plugin load` too: no errors there proves the guard.
+- **Review:** spot-check
+- **Depends on:** none
+- **Parallel:** yes
+- **Status:** done (commit `d27200c`, merged into `main`)
+- **Summary:** `test/hyprland.lua` gains the R8 palette block, guarded by `hl.get_config("plugin.isle.base00") ~= nil`, setting `base01 = "0xff3c3836"` and `base05 = "0xffd5c4a1"`.
+  Nothing else in the file changed; no binds were added.
+- **Verify (result):** not run: the work was done on macOS, with no `hyprctl`, no nested Hyprland and no Lua interpreter. On the NixOS machine, from the repo root:
+  ```sh
+  nix develop -c sh -c 'meson setup build --wipe && ninja -C build'
+  nix develop -c scripts/nested-hyprland.sh
+  hyprctl instances
+  hyprctl -i <instance> configerrors                    # expect no errors (guard skips the block)
+  hyprctl -i <instance> plugin load "$PWD/build/libislé.so"
+  hyprctl -i <instance> configerrors                    # expect no errors
+  hyprctl -i <instance> getoption plugin:isle:base01    # expect "int: 4282136630" (0xff3c3836) and "set: true"
+  ```
+- **Notes:**
+  - Both values differ from the plugin defaults (`0xFF282828`, `0xFFD8D8D8`), so `getoption` showing them proves the block ran.
+  - `base05` is set as well because T4 and T6 edit `base05` in this file; AC16 edits `base01`.
+  - Nixify's real palette block is guarded by `pcall(require, "colorscheme")`, not by `hl.get_config`. This follows the guard R8 writes out.
+  - `getoption` prints a colour as a decimal integer, not as the hex string in the file.
+- **Review findings:** the adversarial review found no defects. Reading Hyprland's source, it confirmed that the dotted key matches the registered name, that the guard raises no config error before the plugin is loaded, and that `plugin load` and `plugin unload` each queue a config reload, so the block applies without a manual reload.
+- **Harness:** nothing.
+
+### Branch `feat/floating-only-decorations`
+
+#### T2. Add the decoration only when a window is floating
+
+- **Branch:** `feat/floating-only-decorations`
+- **What and why:**
+  - On `window.open`, add a decoration only if the window is floating.
+  - On `window.floating`, add one if the window is now floating.
+  - The add is idempotent: before adding, walk the window's `presentation().decorations()` and `dynamic_cast` each to `IsleTitleBarDecoration`; if one is found, do nothing. No registry is kept.
+  - A window that goes from floating to tiled keeps its zero-size decoration in this task, as in v0.2. T3 removes it.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC, NESTED, then:
+  - a window opened tiled: `decorations address:<address>` shows no "Islé";
+  - toggle it floating (ACTIONS): "Islé" appears exactly once;
+  - toggle tiled and floating again twice: still exactly once;
+  - a window that opens floating (add a float window rule over `eval`, then spawn a terminal): "Islé" appears exactly once.
+- **Review:** read fully
+- **Depends on:** T1
+- **Parallel:** no
+- **Status:** dropped (owner decision). Only the rename of the floating-change listener was kept: `recalculate_isle_window_decoration_positioning_on_window_floating_change` is now `update_isle_window_decoration_on_window_floating_change`, with the old name in a comment above it. Commit `6a7254e`, merged into `main`. The STATIC comment check prints that one owner-requested comment line; that is expected.
+
+#### T3. Remove the decoration when a window becomes tiled
+
+- **Branch:** `feat/floating-only-decorations`
+- **What and why:**
+  - On `window.floating`, if the window is now tiled, find its Islé decoration and call `HyprlandAPI::removeWindowDecoration`. Its listeners go with it.
+  - A Mode click now removes the decoration from inside its own `onInputOnDeco`. Audit that path: the slot action stays the last call that touches Hyprland, and nothing after it calls `damageEntire`, `getWindowDecorationBox` or reads a member.
+  - The floating-change handler no longer needs the forced positioner recalculation if removal already does it; keep it only if the bar otherwise stays on screen.
+  - Apply the answer to open question 6.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC, NESTED, then:
+  - toggle a floating window to tiled: `decorations` shows no "Islé", and `clients -j` shows `"floating": false`;
+  - toggle floating/tiled 20 times in a loop: the instance still answers `hyprctl -i <instance> version`;
+  - COUNT on `update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor` with 3 tiled and 2 floating windows, if pointer motion is available (owner, AC7).
+  - Owner check in the final pass: AC8, AC9, AC10.
+- **Review:** read fully
+- **Depends on:** T2
+- **Parallel:** no
+- **Status:** dropped (owner decision; never started)
+
+### Branch `feat/raster-caches`
+
+#### T4. Cache icons per pixel size, four entries per icon
+
+- **Branch:** `feat/raster-caches`
+- **What and why:** `isle_icon_textures` becomes a fixed array of 4 entries per icon, keyed by pixel size, with least-recently-used replacement on a full miss (R3). Colour stops being a key, so this task also adds the palette comparison from R4: on `config.reloaded`, fill a new palette, compare the 16 values with the current one, and clear the icon cache only if one changed (`theme.cpp` gains a compare procedure only if that reads better). Without the comparison, the reload caused by editing `scale` would clear the cache and break AC15. `PLUGIN_EXIT` clears the cache as today.
+- **Files:** `src/main.cpp`, possibly `src/theme.cpp`, `src/theme.hpp`
+- **Verify:** BUILD, STATIC, NESTED with two floating windows, then COUNT on `create_isle_icon_texture_from_shape`:
+  - change the monitor `scale` in `test/hyprland.lua` from 1 to 2: one hit per icon drawn;
+  - change it back to 1: 0 hits (AC15);
+  - `hyprctl -i <instance> reload` with no change: 0 hits;
+  - change `base05` in `test/hyprland.lua` and save: one hit per icon drawn.
+- **Review:** read fully
+- **Depends on:** T1
+- **Parallel:** no
+- **Status:** todo
+
+#### T5. Keep a full and a truncated title texture
+
+- **Branch:** `feat/raster-caches`
+- **What and why:** Replace `IsleTitleTexture` with the R2 state: a full texture (`maxWidth = 4096`) keyed by title, font pixel size and colour, and a truncated texture with the `W` it was rendered for. On each draw: full texture if it fits, otherwise the truncated one, rasterized only when missing or when `W` changed. A title, size or colour change drops both. Apply the answer to open question 5. Position, centring, colour and alpha stay as in v0.2.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC, NESTED with one floating window, then COUNT on `Render::IHyprRenderer::renderText`:
+  - resize the window in steps (ACTIONS) while the title fits: 0 hits (AC11);
+  - set a short title (`printf '\033]2;short\007'` in the terminal): exactly 1 hit; set a title longer than the bar: exactly 2 hits (AC12);
+  - resize while truncated: hits > 0 and ≤ the number of distinct widths; widen until it fits, then further: 0 more hits (AC13).
+  - Owner check in the final pass: the look against v0.2 (AC13).
+- **Review:** read fully
+- **Depends on:** T4
+- **Parallel:** no
+- **Status:** todo
+
+#### T6. Repaint every bar when the palette changes on reload
+
+- **Branch:** `feat/raster-caches`
+- **What and why:** T4 already compares the palettes and clears the icon cache. This task adds the rest of R4 to the "changed" branch: drop every decoration's title textures and call `damageEntire` on every Islé decoration, found by walking the windows as in T2. If nothing changed, nothing is dropped or damaged.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC, NESTED with one floating window that nothing else redraws, then COUNT on `create_isle_icon_texture_from_shape` and `Render::IHyprRenderer::renderText`:
+  - `hyprctl -i <instance> reload` with no change: 0 hits on both;
+  - change `base05` in `test/hyprland.lua` and save, with no pointer motion or other action: icon hits = icons drawn, and at least 1 `renderText` hit. The hits prove the bar was redrawn, which only the damage can cause.
+  - Owner check in the final pass: the bar colour changes on its own (AC16).
+- **Review:** read fully
+- **Depends on:** T5
+- **Parallel:** no
+- **Status:** todo
+
+### Branch `feat/minimize-restore`
+
+#### T7. Leave exactly one origin tag when minimizing
+
+- **Branch:** `feat/minimize-restore`
+- **What and why:** Before adding the new tag, Minimize removes every tag starting with `isle-minimized-from:` (R6). Removing a tag changes the set being walked, and copying it into an STL container breaks AC5, so the removal loops: find the first matching tag, remove that exact string with `Config::Actions::tag("-" + tag, w)`, repeat until none match. The no-op cases stay as they are. The removal is written as its own procedure because T8 uses it too. Take `getTags()` with `auto`: writing `std::set` in an added line fails the STATIC check.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC. The behaviour (AC21) needs a Minimize click; see open question 3. T8 gives the removal procedure its first agent-run check (the two-tag case).
+- **Review:** read fully
+- **Depends on:** T6
+- **Parallel:** no
+- **Status:** todo
+
+#### T8. Add `hl.plugin.isle.restore(address)`
+
+- **Branch:** `feat/minimize-restore`
+- **What and why:**
+  - `flake.nix` adds `pkgs.lua5_5` to `isleBuildInputs`; `meson.build` adds the Lua dependency under the pkg-config name that package ships, linked as decided in open question 7.
+  - `PLUGIN_INIT` registers `restore` with `HyprlandAPI::addLuaFunction(PHANDLE, "isle", "restore", fn)` and shows a warning notification if that fails. No re-register on reload (see the checked claims).
+  - With a string address: find the mapped window, require an `isle-minimized-from:<ws>` tag, remove the origin tags (T7's procedure), pick the workspace named `<ws>` or else the focused monitor's active regular workspace, move there non-silently, focus the window, return `true`.
+  - With no argument or `nil`, this task returns `false` and logs "no candidate"; T9 fills it in. Any other type returns `false`. Every failure logs its reason and changes nothing.
+- **Files:** `src/main.cpp`, `flake.nix`, `meson.build`
+- **Verify:** BUILD, STATIC, plus:
+  - `nix build .#default && test -e result/lib/libislé.so` (AC2);
+  - `git diff a013ddb -- flake.nix` shows one added line, `pkgs.lua5_5` (AC6);
+  - NESTED, with a floating window on workspace 2 put into the minimized state by the STAND-IN: after `eval 'hl.plugin.isle.restore("<address>")'`, `clients -j` shows workspace 2, no origin tag, `"floating": true`, and `activeworkspace` is 2 (AC17);
+  - the same with the origin set to a workspace that does not exist: the window lands on the active workspace (AC18);
+  - the STAND-IN with two origin tags (`:2` and `:9`): after `restore("<address>")`, `clients -j` shows no origin tag;
+  - `restore("0xdeadbeef")`, `restore(42)` and `restore` on an untagged window: `clients -j` is unchanged (AC20);
+  - after `hyprctl -i <instance> reload`, `restore("<address>")` still works (AC22).
+- **Review:** read fully
+- **Depends on:** T7
+- **Parallel:** no
+- **Status:** todo
+
+#### T9. Restore the last-minimized window when no address is given
+
+- **Branch:** `feat/minimize-restore`
+- **What and why:** Add the minimize record: a fixed array of at least 64 weak window references with a sequence number, where overflow drops the oldest. Minimize writes a record; `restore()` with no argument picks, among mapped windows on `special:minimized` with an origin tag, the one minimized most recently, with unrecorded windows ranking oldest in window-list order. `PLUGIN_EXIT` clears the record. The record and its only reader land together because an unused static procedure fails the build.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC, NESTED, then:
+  - three windows put into the minimized state by the STAND-IN (no records): three `restore()` calls restore them in window-list order, and a fourth changes nothing;
+  - `plugin unload`, `plugin load`, `plugin unload` through `hyprctl -i <instance>`: the instance still answers, `decorations` shows no "Islé" after unload, and a floating window opened after the second load shows it once (AC23).
+  - The order by record (AC19) needs Minimize clicks; see open question 3.
+- **Review:** read fully
+- **Depends on:** T8
+- **Parallel:** no
+- **Status:** todo
+
+### Branch `feat/no-bar-tag`
+
+#### T10. Show no bar on windows tagged `no-isle-decoration`
+
+- **Branch:** `feat/no-bar-tag`, from `main`
+- **What and why:** Apps such as Chrome, Firefox and Zed draw their own title bar, so Islé's bar is redundant on them. The owner tags those windows with a Hyprland window rule (`tag = "+no-isle-decoration"`), and Islé treats a tagged window exactly like a tiled one. This is a new feature, added by the owner after the spec; it is not in `SPEC.md`.
+  - Add one procedure that answers "does this window show a title bar": the window is floating and does not carry the tag. Read the tag at the boundary with `w->m_ruleApplicator->m_tagKeeper.isTagged("no-isle-decoration")`; the non-strict form also matches the `no-isle-decoration*` that a rule stores.
+  - Use it in the three places that test `isFloating()` today: `getPositioningInfo` (height `HEIGHT + GAP` or 0), `draw` (early return) and the hover handler. `IsleWindowFlag_Floating` keeps its meaning of "reserve the bar's height", or is renamed if that reads better.
+  - Listen to `window.updateRules` and run the same positioner recalculation as the floating-change listener, so a bar appears or disappears when a tag is added or removed at runtime. `PLUGIN_EXIT` releases the listener.
+  - The tag name is a constant next to `MINIMIZED_ORIGIN_TAG_PREFIX`. No config option is added.
+  - The tag has no leading `-`. Hyprland reads a leading `-` as "remove this tag" (`CTagKeeper::applyTag`), so `+no-isle-decoration` adds it and `-no-isle-decoration` removes it.
+  - Mark the comment in `draw` ("tiled windows don't get a title bar") with `TODO-UPDATE-COMMENT`, since tagged windows now return early too.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC, NESTED with one floating window, then:
+  - `clients -j` gives the window's `at` and `size`; note them;
+  - add the tag (ACTIONS, `tag = "+no-isle-decoration"`): `clients -j` shows the tag, and the window's reserved top space is gone (the owner confirms by eye that the bar is gone and no gap is left);
+  - remove the tag (`-no-isle-decoration`): the bar is back;
+  - a window rule over `eval` that tags a class, then a new floating window of that class: no bar from the first frame;
+  - an untagged floating window and a tiled window behave as before.
+  - The exact Lua form of a window rule is confirmed by the agent from `LuaBindingsConfigRules.cpp` and written here.
+- **Review:** read fully
+- **Depends on:** none (it touches `src/main.cpp`, so it does not run alongside T4–T9)
+- **Parallel:** no
+- **Status:** todo
+
+## Final acceptance pass
+
+After T9, on the tip of `feat/minimize-restore`. No commit.
+
+- **Agent:** AC1–6, and AC15, 17, 18, 20, 22, 23 again on the final build.
+- **Owner at the pointer, with the agent preparing the gdb and `hyprctl` commands:** AC7–14, 16, 19, 21, and the Minimize-click form of AC17.
+- Record what `addressableName()` returns for workspace 2 (AC17).
