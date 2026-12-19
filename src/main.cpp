@@ -68,6 +68,7 @@ static inline const uint32_t BUTTON_SIZE = 32;
 static inline const uint32_t TITLE_FONT_SIZE = 12;
 static inline const uint32_t TITLE_PADDING = 8;
 static inline const uint32_t TITLE_MIN_WIDTH = 32;
+static inline const int TITLE_FULL_TEXTURE_MAX_PIXEL_WIDTH = 4096;
 static inline const float INACTIVE_ICON_ALPHA = 0.5f;
 static inline const float HOVERED_SLOT_HIGHLIGHT_ALPHA = 0.10f;
 static inline const float PRESSED_SLOT_HIGHLIGHT_ALPHA = 0.18f;
@@ -234,10 +235,42 @@ struct IsleIconTexture {
 
 struct IsleTitleTexture {
   int font_pixel_size;
-  int max_pixel_width;
   uint32_t argb;
+  int full_title_width;
+  int truncated_title_width;
   SP<Render::ITexture> texture;
 };
+
+// get_or_render_isle_title_texture_full_or_truncated_to_max_pixel_width
+static SP<Render::ITexture> get_or_render_isle_title_texture(
+    IsleTitleTexture *title_texture,
+    const std::string &title,
+    int font_pixel_size,
+    int title_box_max_width,
+    uint32_t argb
+) {
+  if (!title_texture->texture || title_texture->font_pixel_size != font_pixel_size || title_texture->argb != argb) {
+    title_texture->texture = g_pHyprRenderer->renderText(
+        title, CHyprColor((uint64_t)argb), font_pixel_size, false, "", TITLE_FULL_TEXTURE_MAX_PIXEL_WIDTH, 600
+    );
+    if (!title_texture->texture)
+      return nullptr;
+    title_texture->font_pixel_size = font_pixel_size;
+    title_texture->argb = argb;
+    title_texture->full_title_width = (int)title_texture->texture->m_size.x;
+    title_texture->truncated_title_width = 0;
+  }
+
+  const int truncated_title_width = title_texture->full_title_width <= title_box_max_width ? 0 : title_box_max_width;
+  if (title_texture->truncated_title_width != truncated_title_width) {
+    title_texture->texture = g_pHyprRenderer->renderText(
+        title, CHyprColor((uint64_t)argb), font_pixel_size, false, "",
+        truncated_title_width ? truncated_title_width : TITLE_FULL_TEXTURE_MAX_PIXEL_WIDTH, 600
+    );
+    title_texture->truncated_title_width = truncated_title_width;
+  }
+  return title_texture->texture;
+}
 
 static IsleIconTexture isle_icon_textures[IsleIcon_Count][ICON_TEXTURE_SIZES_PER_ICON];
 static uint64_t isle_icon_texture_use_count;
@@ -434,27 +467,20 @@ public:
 
     const IsleBox title_box = compute_isle_title_bar_title_box((float)bar_width);
     const int title_font_pixel_size = (int)std::round(TITLE_FONT_SIZE * scale);
-    const int title_max_pixel_width = (int)std::floor(title_box.width * scale) - 2;
+    const int title_box_max_width = (int)std::floor(title_box.width * scale) - 2;
     const uint32_t title_argb = isle_theme_palette.argb[ThemePaletteSlot_Base05];
 
-    if (!title_texture.texture || title_texture.font_pixel_size != title_font_pixel_size ||
-        title_texture.max_pixel_width != title_max_pixel_width || title_texture.argb != title_argb) {
-      title_texture.texture = g_pHyprRenderer->renderText(
-          title, CHyprColor((uint64_t)title_argb), title_font_pixel_size, false, "", title_max_pixel_width, 600
-      );
-      title_texture.font_pixel_size = title_font_pixel_size;
-      title_texture.max_pixel_width = title_max_pixel_width;
-      title_texture.argb = title_argb;
-    }
-    if (!title_texture.texture)
+    const SP<Render::ITexture> title_text_texture =
+        get_or_render_isle_title_texture(&title_texture, title, title_font_pixel_size, title_box_max_width, title_argb);
+    if (!title_text_texture)
       return;
 
-    const Vector2D title_pixel_size = title_texture.texture->m_size;
+    const Vector2D title_pixel_size = title_text_texture->m_size;
     const double title_left = bar_x + title_box.x;
     const double title_centre_y = bar_y + title_box.y + title_box.height / 2.0;
 
     CTexPassElement::SRenderData title_text;
-    title_text.tex = title_texture.texture;
+    title_text.tex = title_text_texture;
     title_text.box = CBox{
         std::round(title_left * scale),
         std::round(title_centre_y * scale - title_pixel_size.y / 2.0),

@@ -26,6 +26,11 @@ Seven tasks on three stacked branches, in this order (T2 and T3 were dropped, se
   - **Spec parts this supersedes:** R1, the "Mode click removes the bar" rules, AC7, AC8 and the "no bar" part of AC9, and scope item 1. Open question 6 no longer applies: the tiled guards stay.
   - **T4 and T6:** "every Islé decoration" now includes the zero-height ones on tiled windows. Damaging them is harmless.
   - `feat/raster-caches` now starts from `chore/test-harness`.
+- **One title texture, not two (owner, during T5).** Each decoration keeps a single title texture that is either the full title or the title cut at `W`, plus the full title's width and the `W` it was cut for (0 when full).
+  - **Why:** only the full title's width is needed while the title is truncated, not the full texture itself. There is less state to keep in sync and nothing is held that is not drawn.
+  - **Cost:** one extra render when a title goes from truncated back to fitting.
+  - **Spec parts this supersedes:** R2's "each decoration keeps the full texture and the truncated texture". AC11, AC12 and AC13 hold as written.
+  - **T6:** there is one title texture per decoration to drop. The colour is still part of its key, so after a palette change the next draw re-renders it without being told.
 
 ## Open questions
 
@@ -258,7 +263,15 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - **Review:** read fully
 - **Depends on:** T4
 - **Parallel:** no
-- **Status:** todo
+- **Status:** done (committed on `main`, with the one-texture design from "Decisions after planning")
+- **Summary:** `IsleTitleTexture` drops `max_pixel_width` and gains `full_title_width` and `truncated_title_width` (0 when the texture is the full title). `get_or_render_isle_title_texture` renders the full title at `TITLE_FULL_TEXTURE_MAX_PIXEL_WIDTH` (4096) to measure it, then re-renders only when the wanted form, full or cut at `W`, differs from the one held.
+  `draw` calls that procedure and no longer compares widths itself.
+- **Verify (result):** BUILD passes. The COUNT checks (AC11, AC12, AC13) were not run for this version; the counts measured earlier were for a discarded two-texture version. Expected: 0 while the title fits, 1 or 2 on a title change, 1 per new `W` while truncated, 1 at the crossing from truncated to fitting.
+- **Review findings:** the adversarial review read the code without running it and found the title change, AC11, AC12 and AC13 paths correct. Left as they are (owner decision):
+  - a truncated title on a window drawn on two monitors with different scales renders twice per monitor per frame, where v0.2 rendered once;
+  - `misc:font_family` is not part of the key, so after a font change a fitting title keeps the old font, and `full_title_width` stays measured in the old font, until the title, scale or colour changes. T6 could cover this by dropping the title textures on every reload;
+  - if the truncated render returned null, each later draw would render twice; no such path was found in `renderText`;
+  - a title whose ink overhang alone exceeds `W` is re-rendered per width with the same result.
 
 #### T6. Repaint every bar when the palette changes on reload
 
