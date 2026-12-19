@@ -285,7 +285,29 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - **Review:** read fully
 - **Depends on:** T5
 - **Parallel:** no
-- **Status:** todo
+- **Status:** done (no code change; accepted by the owner without an adversarial review, since there is no source diff)
+- **Summary:** nothing to add. Hyprland's own reload already damages every visible Islé decoration, and T4 and T5 already handle the icon cache and the title texture.
+  A version that walked the windows and called `damageEntire` on each Islé decoration was written, built and STATIC-checked, then removed because it repeated what Hyprland already does.
+- **Verify (result):** BUILD and STATIC pass on the unchanged tree (`flake.lock` unchanged, no STL containers, only the existing comment lines). Three nested runs, each with gdb starting Hyprland (T4's variant), on the unchanged HEAD build:
+  - run 1, one floating window, breakpoints on `create_isle_icon_texture_from_shape`, `Render::IHyprRenderer::renderText` and `IsleTitleBarDecoration::draw`:
+    - idle, about 6 s: 0 creates, 0 `renderText`, 65 draws;
+    - `reload` with no change: 0 creates, 0 `renderText`;
+    - `base05` changed in `test/hyprland.lua` and saved: 4 creates, 1 `renderText`;
+  - run 2, two floating windows, breakpoints on creates, `renderText`, `IsleTitleBarDecoration::updateWindow` and `IsleTitleBarDecoration::damageEntire`:
+    - `reload` with no change: 0 creates, 0 `renderText`, 12 `updateWindow` → `damageEntire`;
+    - `base05` changed: 4 creates, 2 `renderText` (one title per window), 12 `updateWindow` → `damageEntire`;
+  - run 3, one floating window, a backtrace on every `damageEntire` across a `reload`: 6 calls, all of them `updateWindow` ← `CWindowPresentation::updateDecorations` ← `CPropRefresher::refreshProp`. The six calls come from `updateAllRules`, `CHLWorkspace::updateWindows`, `updateWindowDecos` and `updateAllWindowsDecorations`. No other caller appeared.
+  - `test/hyprland.lua` was restored. All three instances were shut down, and the leftover child `Hyprland` was `kill -9`ed each time.
+  - Not run: the owner's look at the bar recolouring on its own (AC16, final pass).
+- **Notes:**
+  - `CConfigManager::postConfigReload` calls `refresher()->scheduleRefresh(REFRESH_ALL)` (`ConfigManager.cpp:822`). Its `REFRESH_WINDOW_STATES` branch calls `updateDecorations()` for every mapped, non-hidden window, which calls Islé's `updateWindow` (that is, `damageEntire`). It also calls `damageMonitor` on every monitor. So R4's "damage every Islé decoration" holds on every reload, whether or not the palette changed.
+  - Hidden windows (other workspaces) are skipped by `updateDecorations`. They are drawn again anyway when they are shown, and their title and icon keys then pick up the new colour.
+  - The title texture needs no drop: its key includes `argb` (T5), so the first draw after a palette change re-renders it.
+  - The Verify premise "one floating window that nothing else redraws" does not hold in the nested instance: decorations are drawn about 10 times a second while idle, so a `renderText` hit alone cannot prove what caused the redraw. The backtrace in run 3 is what shows where the damage comes from.
+  - `renderText` has two overloads. A breakpoint on the name covers both, and one Islé title render counted as one hit.
+  - T5's review finding (a `misc:font_family` change is not seen) is not covered. Dropping the title textures on every reload would fix it, but R4 does not ask for that.
+  - If a later Hyprland stops refreshing window states on reload, the walk described in SPEC R1 ("Finding Islé decorations") is the fix. The removed version was the 4-line loop in the "changed" branch of `fill_isle_theme_palette_and_release_icon_textures_if_changed_on_config_reload`.
+- **Harness:** the T4 gdb recipe needs one `-ex continue` for each `SIGUSR1` after the first, plus one more to reach `kill`. I miscounted once, and Hyprland stayed alive until one more signal was sent. To get backtraces without a person at gdb, use a `-x` command file that does `disable`, `run`, `enable`, then `commands N / silent / bt 6 / continue / end`. AGENTS.md could note that `pkg-config` gives no Hyprland include dir in `nix develop`; `build/compile_commands.json` has the `/nix/store/...-hyprland-...-dev/include` path, and `builtins.getFlake` gives the source path through `inputs.hyprland.outPath`.
 
 ### Branch `feat/minimize-restore`
 
