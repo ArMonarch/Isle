@@ -49,7 +49,7 @@
           isle = pkgs.clangStdenv.mkDerivation (finalAttrs: {
             pname = "islé";
             name = "isle-${finalAttrs.version}";
-            version = "0.2";
+            version = "1.0";
             src = ./.;
 
             nativeBuildInputs = with pkgs; [
