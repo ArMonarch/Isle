@@ -11,7 +11,7 @@ Seven tasks on three stacked branches, in this order (T2 and T3 were dropped, se
 | `chore/test-harness` | T1 | R8 |
 | ~~`feat/floating-only-decorations`~~ | ~~T2, T3~~ | dropped: R1 is not implemented |
 | `feat/raster-caches` | T4, T5, T6 | R3, R2, R4 |
-| `feat/minimize-restore` | T7, T8, T9 | R6, R5, scope item 9 |
+| `feat/minimize-restore` | T7, ~~T8, T9~~ | R6 (tag hygiene only); T8 and T9 dropped: R5 and scope item 9 are not implemented |
 
 - Almost every task edits `src/main.cpp`, so the tasks run one after another and each branch starts from the tip of the previous one.
 - R7 (unload) is not a task of its own. Each task releases what it adds in `PLUGIN_EXIT`.
@@ -31,6 +31,10 @@ Seven tasks on three stacked branches, in this order (T2 and T3 were dropped, se
   - **Cost:** one extra render when a title goes from truncated back to fitting.
   - **Spec parts this supersedes:** R2's "each decoration keeps the full texture and the truncated texture". AC11, AC12 and AC13 hold as written.
   - **T6:** there is one title texture per decoration to drop. The colour is still part of its key, so after a palette change the next draw re-renders it without being told.
+- **Restore stays in the owner's shell (owner, after T7).** T8 and T9 are dropped: Islé gets no `hl.plugin.isle.restore` function and no minimize record.
+  - **Why:** the shell already lists the windows on `special:minimized` and restores them from the `isle-minimized-from:<name>` tag, which T7 now keeps to exactly one. When the origin workspace no longer exists, the shell can see that at restore time and use the current workspace instead.
+  - **Left to the shell:** the fallback for a missing origin workspace, removing the origin tag after a restore (otherwise T7 removes it at the next minimize), and any "last minimized" order.
+  - **Spec parts this supersedes:** R5, the "record the order" part of R6, scope items 5 and 9, and AC17, AC18, AC19, AC20 and AC22. `lua5_5` is not added, so `flake.nix` and `meson.build` stay unchanged and AC6 now expects no new build input. Open question 7 no longer applies.
 
 ## Open questions
 
@@ -356,7 +360,7 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - **Review:** read fully
 - **Depends on:** T7
 - **Parallel:** no
-- **Status:** todo
+- **Status:** dropped (owner decision; never started). See "Restore stays in the owner's shell" under "Decisions after planning".
 
 #### T9. Restore the last-minimized window when no address is given
 
@@ -370,7 +374,7 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - **Review:** read fully
 - **Depends on:** T8
 - **Parallel:** no
-- **Status:** todo
+- **Status:** dropped (owner decision; never started). Its unload-cycle check (AC23) moves to the final acceptance pass.
 
 ### Branch `feat/no-bar-tag`
 
@@ -407,8 +411,8 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 
 ## Final acceptance pass
 
-After T9, on the tip of `feat/minimize-restore`. No commit.
+After T7, on `main`. No commit. The list below leaves out the criteria that the decisions after planning removed: AC7 and AC8 (floating-only decorations), and AC17, AC18, AC19, AC20 and AC22 (restore).
 
-- **Agent:** AC1–6, and AC15, 17, 18, 20, 22, 23 again on the final build.
-- **Owner at the pointer, with the agent preparing the gdb and `hyprctl` commands:** AC7–14, 16, 19, 21, and the Minimize-click form of AC17.
-- Record what `addressableName()` returns for workspace 2 (AC17).
+- **Agent:** AC1–5, AC6 read as "`git diff flake.nix` shows no change", and AC15 and AC23 on the final build.
+- **Owner at the pointer, with the agent preparing the gdb and `hyprctl` commands:** AC9 (Mode click: the window tiles and Hyprland keeps running), AC10–14, AC16 and AC21.
+- Record what `addressableName()` returns for the workspace in AC21's origin tag.
