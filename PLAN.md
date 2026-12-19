@@ -320,7 +320,21 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
 - **Review:** read fully
 - **Depends on:** T6
 - **Parallel:** no
-- **Status:** todo
+- **Status:** done (on `feat/minimize-restore`)
+- **Summary:** a new procedure, `remove_every_isle_minimized_origin_tag_from_window`, loops until no tag matches, at most `MINIMIZED_ORIGIN_TAG_REMOVAL_LIMIT` (8) times: it finds the first tag starting with `isle-minimized-from:`, copies it into a `std::string` and removes it with `Config::Actions::tag("-" + tag, w)`.
+  Minimize calls it after the move to `special:minimized` succeeds and before it adds the new tag, so the three no-op cases are unchanged.
+- **Verify (result):**
+  - BUILD: `meson setup build --wipe && ninja -C build` inside `nix develop` passes (werror), with the procedure called from Minimize.
+  - STATIC: `flake.lock` is unchanged from `a013ddb`, and no added line has an STL container. The comment check prints only lines from T4, T5 and T10, which were already on the branch; `git diff HEAD -- src` adds no comment.
+  - Not run: AC21. Only a pointer click on Minimize reaches the procedure, so it is "read fully" (open question 3, option a). Its first run by an agent is T8's two-tag STAND-IN case.
+  - AC21 steps for the owner: run NESTED with one floating window on workspace 2. Add `+isle-minimized-from:9` with the tag ACTION, then click Minimize. `hyprctl -i <instance> clients -j` should show the window on `special:minimized` with a single origin tag, `isle-minimized-from:2`.
+- **Notes:**
+  - `CTagKeeper::applyTag("-<tag>")` erases the exact stored string when it is present (`TagKeeper.cpp:22-38`), and that string was taken from the set itself.
+  - The loop is bounded (owner decision, after the review). A window rule that matches on a tag and adds an `isle-minimized-from:` tag puts the tag back inside `Config::Actions::tag`, so an unbounded loop would never end and would freeze Hyprland. With the bound, such a window keeps the rule's tag, and after 8 removals any further leftover tags stay.
+  - The tag is copied before `Config::Actions::tag` runs, because the removal invalidates the iterator of the set being walked.
+  - Each removal and the final add call `propertiesChanged(RULE_PROP_TAG)`, which ends by emitting `window.updateRules` (`WindowRuleApplicator.cpp:646`). A window with N old tags therefore gets N+1 rule passes on minimize, and T10's listener runs once for each. This is harmless.
+- **Harness:** nothing went wrong. The worktree had no `build/` yet, so the Hyprland include path used to read headers came from the main checkout's `build/compile_commands.json`.
+- **Review findings:** the adversarial review read the code against Hyprland's source without running it. It found the unbounded loop above, now fixed with the bound, and the N+1 rule passes already in Notes, left as they are. Exact-string removal, iterator safety, the three no-op cases, the tag format and AC5 were found correct.
 
 #### T8. Add `hl.plugin.isle.restore(address)`
 

@@ -76,6 +76,7 @@ static inline const float HOVERED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 1.0f;
 static inline const float PRESSED_CLOSE_SLOT_HIGHLIGHT_ALPHA = 0.85f;
 static inline const char *MINIMIZED_WORKSPACE_NAME = "special:minimized";
 static inline const char *MINIMIZED_ORIGIN_TAG_PREFIX = "isle-minimized-from:";
+static inline const uint32_t MINIMIZED_ORIGIN_TAG_REMOVAL_LIMIT = 8;
 static inline const char *NO_DECORATIONS_TAG = "no-isle-decorations";
 
 static ThemePalette isle_theme_palette;
@@ -156,6 +157,21 @@ static IsleTitleBarSlot find_isle_title_bar_slot_at_bar_x(float bar_x, float bar
   return IsleTitleBarSlot_Count;
 }
 
+static void remove_every_isle_minimized_origin_tag_from_window(const PHLWINDOW &w) {
+  for (uint32_t removal = 0; removal < MINIMIZED_ORIGIN_TAG_REMOVAL_LIMIT; removal++) {
+    std::string origin_tag;
+    for (const auto &tag : w->m_ruleApplicator->m_tagKeeper.getTags()) {
+      if (tag.starts_with(MINIMIZED_ORIGIN_TAG_PREFIX)) {
+        origin_tag = tag;
+        break;
+      }
+    }
+    if (origin_tag.empty())
+      return;
+    (void)Config::Actions::tag("-" + origin_tag, w);
+  }
+}
+
 static void run_isle_title_bar_slot_action_on_window(IsleTitleBarSlot slot, const PHLWINDOW &w) {
   switch (slot) {
   case IsleTitleBarSlot_Mode:
@@ -170,6 +186,7 @@ static void run_isle_title_bar_slot_action_on_window(IsleTitleBarSlot slot, cons
     (void)Config::Actions::moveToWorkspace(MINIMIZED_WORKSPACE_NAME, true, w);
     if (!w->m_workspace || w->m_workspace->addressableName() != MINIMIZED_WORKSPACE_NAME)
       break;
+    remove_every_isle_minimized_origin_tag_from_window(w);
     (void)Config::Actions::tag(std::string("+") + MINIMIZED_ORIGIN_TAG_PREFIX + origin_workspace_address, w);
     break;
   }
