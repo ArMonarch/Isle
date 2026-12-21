@@ -525,6 +525,93 @@ There is no T11; the owner chose the number.
   3. The title press record is cleared only by presses that reach the bar, so title press, click on the window body, title press within 400 ms still fills.
 - **Harness:** none.
 
+### Branch `fix/double-click-fill-box`
+
+#### T14. Set the fill and restore box in one step, and keep the bar on screen when the window cannot shrink
+
+- **Branch:** `fix/double-click-fill-box`, from `refactor/title-bar-input` (T12 and T13 are not on `main` yet)
+- **What and why:** A second adversarial review of T12, done by reading Hyprland's source, found two bugs in how the fill applies its box. Neither was seen running, since nothing has been built yet.
+  - **Bug 1, one pixel too big.** `resize_and_move_window_to_box` calls `Config::Actions::resize` then `move`. For a floating window the resize grows the box about its centre (`CDefaultFloatingAlgorithm::resizeTarget`: `pos.w += Δ; pos.translate(-Δ / 2)`), and `ITarget::setPositionGlobal` then rounds the box with `CBox::round()`, which computes `w = round(x + w - round(x))`. When the size change is odd and the intermediate `x` or `y` is negative, the position ends in .5, rounds away from zero, and the size gains a pixel. The later `move` corrects the position, not the size.
+    - Fill: monitor 1920 wide at `0,0`, border 1, window at `x = 100`, `w = 801`. Target width 1918, Δ = 1117, intermediate `x = -458.5`, result `w = 1919`.
+    - Saved extent lost: a Wayland client with max width 1000 at `w = 501`, `x = 100` gets goal `w = 1001`, stored as the filled box. Hyprland's own clamp on the next commit sets 1000 and shifts `x`, the "still filled" test fails, and the next double click overwrites `saved_box`.
+    - Restore: on a monitor at negative global coordinates a saved width of 801 comes back as 802.
+  - **Fix 1:** apply the box in one step with no centring. The candidate is `g_layoutManager->setTargetGeom(box, target)` with `w->layoutTarget()`; it is what the drag code uses to place a floating window. The agent reads it at the locked revision first and confirms:
+    - it sets position and size together, with no centred resize in between, for a floating target;
+    - what rounding it applies, so that the goal read back right after equals the box asked for when that box is whole numbers (round the box Islé asks for if needed, so `filled_box` and a restored `saved_box` are exact);
+    - whether it has any guard of its own. It has no fullscreen check; Islé's `isFullscreen(w)` guard in the fill procedure and the first-press record already cover that, and both stay.
+    - If it turns out not to fit, stop and report instead of picking another call.
+    - Rename `resize_and_move_window_to_box` for what it then does. Drop the `Config::Actions` include or usings only if nothing else needs them.
+  - **Bug 2, bar off screen.** When a client's minimum size is larger than the fill size, the hint clamp raises `size` above `fill_size`, `(fill_size - size) / 2.0` goes negative, and the window is centred overflowing both sides. Work area 1920×1080, min height 1200: `y = 28 + (1052 - 1200) / 2 = -46`, so the bar is above the monitor and cannot be reached to drag or restore.
+  - **Fix 2:** per axis, centre only when the clamped size is smaller than the fill size. When it is larger, place the window at the top-left of the fill area on that axis, so the bar stays on screen and the overflow goes right and down.
+  - **Also:** when the fill size is below `MIN_WINDOW_SIZE` on either axis (a work area smaller than the decorations), do nothing: no move, and `filled` stays as it was. Today an X11 window in that case is moved and marked filled though the resize was refused.
+  - **Not in this task:** the press, drag, release, press case (kept on purpose), the stray release after the second press, fixed-size X11 dialogs, and the time 0 finding. They stay as notes under T12.
+  - Write no comments. Mark an existing one with `TODO-UPDATE-COMMENT` only if the change makes it wrong.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC. Then the owner at the pointer on the nested instance, T12's checks again, plus:
+  - give a floating window an odd width and height left of and above the monitor's centre (for example `at 100,100`, `size 801,601`), double click: `clients -j` shows exactly `"size": [W - 2, H - 29]` and `"at": [1, 28]`; double click again: exactly the noted `at` and `size`;
+  - a client with a maximum size (a fixed-size dialog): fill, then double click again: it returns to the noted `at` and `size`;
+  - a client with a minimum size larger than the monitor in one direction, if one is at hand: after the fill the bar is fully on screen.
+- **Review:** read fully
+- **Depends on:** T13
+- **Parallel:** no
+- **Status:** done (not yet built or tried with the pointer; no adversarial review was run on this task)
+- **Summary:** `resize_and_move_window_to_box` is replaced by `set_floating_window_box_floored_to_whole_pixels`, one `g_layoutManager->setTargetGeom(CBox(pos.floor(), size.floor()), w->layoutTarget())`. Fill and restore both use it.
+  The fill now centres only on an axis where the hint-clamped size is smaller than the fill size (`getComponentMax(Vector2D{0, 0})` on the offset), otherwise it anchors top-left. It returns before touching anything when the fill size is under `MIN_WINDOW_SIZE`. The procedure is renamed `fill_window_to_monitor_work_area_within_its_size_hints_keeping_its_bar_on_screen_saving_its_box_or_restore_saved_box_if_still_filled`.
+- **Verify:**
+  - STATIC (run on macOS in the worktree):
+    - `git diff --quiet a013ddb -- flake.lock` exited 0.
+    - The STL check printed nothing; the `!` form exited 0.
+    - The comment check against `a013ddb` printed the same six lines T12 and T13 reported, all from earlier commits: the two old-name comments, the two `TODO-UPDATE-COMMENT` lines, `// ---` and `// recalculate_…`.
+    - `git diff -- src | grep -E '^\+[^+]' | grep '//'` printed nothing (grep exited 1), so this task adds no comment.
+  - BUILD: not run, because macOS cannot build the plugin. Nothing here has been compiled. Each Hyprland or hyprutils call was checked against the locked source: `Vector2D::floor`, `getComponentMax` and `CBox::pos`/`size` are all `const`; `CBox(Vector2D, Vector2D)` exists; `g_layoutManager` is a `UP<CLayoutManager>`; `setTargetGeom(const CBox&, SP<ITarget>)`; `layoutTarget()` returns `SP<Layout::ITarget>`.
+  - NESTED, T12's pointer checks and the three checks above: not run, because there is no Hyprland or `hyprctl` here. They are for the owner on NixOS.
+- **Notes:**
+  - **What `setTargetGeom` does to a floating window's box** (Hyprland `11cbc6c`, hyprutils `7e1f692`):
+    1. `CLayoutManager::setTargetGeom` (`layout/LayoutManager.cpp:84-89`) returns unless `target->floating()`, then forwards to `target->space()`.
+    2. `CSpace::setTargetGeom` (`layout/space/Space.cpp:187-190`) forwards to the algorithm if it has one.
+    3. `CAlgorithm::setTargetGeom` (`layout/algorithm/Algorithm.cpp:263-268`) returns unless the target is floating and in `m_floatingTargets`, then calls the floating algorithm. `CDefaultFloatingAlgorithm` is the only floating algorithm in the tree.
+    4. `CDefaultFloatingAlgorithm::setTargetGeom` (`layout/algorithm/floating/default/DefaultFloatingAlgorithm.cpp:275-279`) calls its own `setPositionGlobal` and records the result as `lastBox`. Nothing centres the box and nothing changes its size.
+    5. That `setPositionGlobal` (`:285-303`) reads `misc:float_force_onscreen`:
+       - `0` (the default) copies the box unchanged;
+       - `1` and `2` go through `fitBoxInWorkArea` (`:176-207`), which moves `x`/`y` only and never changes the size.
+       It then calls `t->setPositionGlobal(box)`.
+    6. `ITarget::setPositionGlobal` (`layout/target/Target.cpp:10-18`) stores the box and calls `CBox::round()`. That is `x = round(x)`, `w = round(x + w - round(x))` (hyprutils `src/math/Box.cpp:51-63`), so a whole-number box passes through unchanged.
+    7. `CWindowTarget::setPositionGlobal` → `updatePos` (`layout/target/WindowTarget.cpp:43-90`) returns early when there is no space or workspace (`:64`) or the window is not mapped (`:75`). For a floating window that is not fullscreen (`:82`), it calls `m_window->setBox(box)` (`:83`), which sets the goals of `m_realPosition` and `m_realSize` (`desktop/view/types/GeometricMovableAnimated.cpp:43-46`, inherited by `CWindow`). It then sends one configure and updates the decorations.
+    - So the goal read back right after the call is exactly the box asked for, when that box is whole numbers and `float_force_onscreen` is 0.
+    - The trace covers `CWindowTarget` only. For a grouped window, `CWindow::layoutTarget()` returns the group's target (`desktop/view/window/Window.cpp:1951-1956`), whose `setPositionGlobal` was not read. The old `move`/`resize` used the same target, so this is a limit of the trace, not a new risk.
+    - The path has no fullscreen and no pseudo check. Islé's `isFullscreen(w)` guards stay. `Config::Actions::center` (`config/shared/actions/ConfigActions.cpp:646-658`) and the drag end (`layout/supplementary/DragController.cpp:321`) use the same call on a floating window.
+  - **Why Islé floors the box.** `setTargetGeom` alone does not close bug 1. The centring offset `(fill_size - size) / 2` can end in .5, and `CBox::round()` then moves the rounding of `x` into `w`.
+    - Example: a monitor at `x = -1920`, border 1, and a client with max width 1001 give fill `x = -1919 + 458.5 = -1460.5`. That rounds to -1461, with `w = round(-1460.5 + 1001 + 1461) = 1002`, which is above the maximum again.
+    - Islé floors the position and size separately before the call, so `round()` changes nothing. The same example gives `x = -1461`, `w = 1001`.
+    - Flooring the size also keeps the window inside a fractional work area.
+  - **Hand examples, redone** (monitor 1920×1080 at `0,0`, border 1, so the reserved extents are top 28, left, right and bottom 1, and `fill_size = (1918, 1051)`):
+    - **Fill**, window at `100,100`, size `801×601`:
+      - Old: Δx = 1117, intermediate `x = 100 − 558.5 = −458.5`, which rounds to −459, and `w = round(−458.5 + 1918 + 459) = 1919`. Height: Δy = 450 is even, so `h = 1051`.
+      - New: box `(1, 28, 1918, 1051)`, already whole, so the goal is exactly `at 1,28`, `size 1918×1051`.
+    - **Max width 1000**, window at `x = 100`, `w = 501`:
+      - Old: Δ = 499, `x = −149.5`, which rounds to −150, and `w = round(1000.5) = 1001`.
+      - New: `size.x = 1000`, offset `(1918 − 1000) / 2 = 459`, box `x = 460`, `w = 1000`. The commit's `clampWindowSize` finds 1000 in range and changes nothing, so `filled_box` still matches and restore works.
+    - **Restore on a monitor at `x = −1920`**, filled at `x = −1919`, `w = 1918`, saved `x = −1500`, `w = 801`:
+      - Old: Δ = −1117, `x = −1360.5`, which rounds to −1361, and `w = round(801.5) = 802`.
+      - New: `(−1500, …, 801, …)` is set as is, so `w = 801`.
+    - **Min height 1200** (bug 2):
+      - The spec's figure uses 1052, but with the bottom border `fill_size.y = 1080 − 28 − 1 = 1051`, which matches T12's `H − 29`.
+      - Old: `y = 28 + (1051 − 1200) / 2 = −46.5`, so the bar is above the monitor.
+      - New: offset `max(−74.5, 0) = 0`, so `y = 28` and `h = 1200`. The window's 28 px of reserved decorations, the bar included, start at `y = 0` and stay on screen. The window overflows 149 px downwards.
+  - `misc:float_force_onscreen = 2`:
+    - With a window larger than the work area, `fitBoxInWorkArea` aligns the box's bottom with the work area's bottom, so its top goes above the screen. That undoes fix 2 under that setting.
+    - Its input extents also shift an exact fill, as T12's review found. Both behaviours are Hyprland's own clamp and are not changed here.
+  - **Side effects:**
+    - T12's finding "a floating window that still carries the pseudo flag is moved but not resized" no longer applies. `CLayoutManager::resizeTarget`'s pseudo branch (`LayoutManager.cpp:63-79`) is no longer on the path.
+    - T12's notes "Order: … resizes first, then moves" and "`setTargetGeom` … the spec's `move`/`resize` were kept" are now history.
+    - `Config::Actions::resize` also cleared the window's hidden flag. A window with an Islé bar that a person can double click is not hidden, so nothing is lost.
+  - The `MIN_WINDOW_SIZE` return sits after `fill_size` and before any move or write to `fill`. The restore branch above it is unchanged.
+  - Two added lines pass the 120 column limit, because the renamed fill procedure's name cannot be wrapped. This is the same as T13's finding 2.
+  - A possible simplification, not done because it is outside this task: `get_window_goal_box(w)` is the same as `w->geometricBox(Desktop::View::IGeometric::GEOMETRIC_GOAL)` (`GeometricMovableAnimated.cpp:26-33`), so the helper could go.
+- **Harness:**
+  - The cached files under `scratchpad/review/hl/` were not used as evidence. Every cited file was fetched again at the locked revision into `scratchpad/t14/`.
+  - Nothing went wrong that a line in AGENTS.md would have prevented.
+
 ## Final acceptance pass
 
 After T7, on `main`. No commit. The list below leaves out the criteria that the decisions after planning removed: AC7 and AC8 (floating-only decorations), and AC17, AC18, AC19, AC20 and AC22 (restore).

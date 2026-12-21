@@ -215,12 +215,12 @@ static CBox get_window_goal_box(const PHLWINDOW &w) {
   );
 }
 
-static void resize_and_move_window_to_box(const PHLWINDOW &w, const CBox &box) {
-  (void)Config::Actions::resize(box.size(), false, w);
-  (void)Config::Actions::move(box.pos(), false, w);
+static void set_floating_window_box_floored_to_whole_pixels(const PHLWINDOW &w, const CBox &box) {
+  g_layoutManager->setTargetGeom(CBox(box.pos().floor(), box.size().floor()), w->layoutTarget());
 }
 
-static void fill_window_to_monitor_work_area_within_its_size_hints_saving_its_box_or_restore_saved_box_if_still_filled(
+static void
+fill_window_to_monitor_work_area_within_its_size_hints_keeping_its_bar_on_screen_saving_its_box_or_restore_saved_box_if_still_filled(
     IsleWindowFill *fill,
     const PHLWINDOW &w,
     const CBox &box_before_double_click
@@ -228,7 +228,7 @@ static void fill_window_to_monitor_work_area_within_its_size_hints_saving_its_bo
   if (Fullscreen::controller()->isFullscreen(w))
     return;
   if (fill->filled && box_before_double_click == fill->filled_box) {
-    resize_and_move_window_to_box(w, fill->saved_box);
+    set_floating_window_box_floored_to_whole_pixels(w, fill->saved_box);
     fill->filled = false;
     return;
   }
@@ -238,6 +238,8 @@ static void fill_window_to_monitor_work_area_within_its_size_hints_saving_its_bo
   const CBox work_area = monitor->logicalBoxMinusReserved();
   const SBoxExtents reserved = w->getFullWindowReservedArea();
   const Vector2D fill_size = work_area.size() - reserved.topLeft - reserved.bottomRight;
+  if (fill_size.x < MIN_WINDOW_SIZE || fill_size.y < MIN_WINDOW_SIZE)
+    return;
   Vector2D size = fill_size;
   if (!w->backend().isX11()) {
     const Desktop::View::SGeometryHints hints =
@@ -247,7 +249,9 @@ static void fill_window_to_monitor_work_area_within_its_size_hints_saving_its_bo
         hints.maxSize.value_or(Vector2D{INFINITY, INFINITY})
     );
   }
-  resize_and_move_window_to_box(w, CBox(work_area.pos() + reserved.topLeft + (fill_size - size) / 2.0, size));
+  set_floating_window_box_floored_to_whole_pixels(
+      w, CBox(work_area.pos() + reserved.topLeft + ((fill_size - size) / 2.0).getComponentMax(Vector2D{0, 0}), size)
+  );
   fill->filled = true;
   fill->saved_box = box_before_double_click;
   fill->filled_box = get_window_goal_box(w);
@@ -719,7 +723,7 @@ static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_the
     return;
   if (second_press_of_double_click) {
     if (!input->last_title_press_was_fullscreen_or_maximized)
-      fill_window_to_monitor_work_area_within_its_size_hints_saving_its_box_or_restore_saved_box_if_still_filled(
+      fill_window_to_monitor_work_area_within_its_size_hints_keeping_its_bar_on_screen_saving_its_box_or_restore_saved_box_if_still_filled(
           &decoration->fill, w, input->last_title_press_box
       );
     return;
