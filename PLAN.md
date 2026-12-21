@@ -612,6 +612,75 @@ There is no T11; the owner chose the number.
   - The cached files under `scratchpad/review/hl/` were not used as evidence. Every cited file was fetched again at the locked revision into `scratchpad/t14/`.
   - Nothing went wrong that a line in AGENTS.md would have prevented.
 
+### Branch `chore/readme`
+
+#### T15. Write a README
+
+- **Branch:** `chore/readme`, from `main`
+- **What and why:** The repository has no README. Someone who finds it cannot tell what Islé is, how to build it, or how to load and use it. This task adds one `README.md` at the root, written for a Hyprland user who has never seen the project.
+  - **Every statement comes from the repository as it is on `main`.** Read `src/main.cpp`, `src/theme.cpp`, `src/theme.hpp`, `src/icons.hpp`, `flake.nix`, `meson.build`, `scripts/nested-hyprland.sh`, `test/hyprland.lua`, `AGENTS.md`, `SPEC.md` and `PLAN.md` first. `SPEC.md` is older than several owner decisions; where it and the code disagree, the code wins. Do not describe a feature, option, command or dispatcher that is not in the code. If something a reader needs cannot be found in the repository, leave it out and list it in Notes.
+  - **Sections, in this order, each only if there is real content for it:**
+    - what Islé is, in two or three sentences, and the version;
+    - what it does: the bar on floating windows only, each slot and what a click on it does, dragging by the title, the double click that fills the monitor's work area and restores, minimize and its origin tag, the title text, and how colours are chosen;
+    - requirements: the exact Hyprland revision the flake locks, and why a plugin built against any other Hyprland will not load;
+    - building: `nix develop`, then the meson and ninja commands, and what file comes out;
+    - loading the plugin in Hyprland, in the form the repository itself uses (see `test/hyprland.lua` and the nested script);
+    - configuration: whatever the code actually reads (config values, the palette block, the `no-isle-decorations` tag with a window rule example in the Lua form), with defaults taken from the code;
+    - trying it in a nested Hyprland with the script;
+    - known limits, taken from the "Review findings" notes in `PLAN.md`, in plain words;
+    - a short note for contributors that points to `AGENTS.md` and does not repeat it.
+  - **Not included:** a license section (the repository has no license file; note that as an open question), badges, screenshots, a roadmap, install steps for package managers the repository does not support, and anything about how the code was written.
+  - **Style:** plain language, short sentences, no marketing words, no emoji. Commands in fenced code blocks, copied from the repository, not invented. Keep it as short as the content allows.
+- **Files:** `README.md` (new)
+- **Verify:** STATIC (no code changes, so it must still pass). Then check the README against the repository: every command, path, option name, tag name, default value and version in it is found by `git grep` or in the named file, and list each check in Verify. Nothing can be run on macOS, so the build and load commands are checked by reading only; say so.
+- **Review:** read fully
+- **Depends on:** none
+- **Parallel:** yes
+- **Status:** done
+- **Summary:** a new `README.md` has these sections: what Islé is (version 1.1), what it does, requirements, building, loading, configuration, trying it in a nested Hyprland, known limits, and contributing.
+  It describes only what the code on `main` does, with defaults from `src/main.cpp` and `src/theme.cpp`. Commands are copied from the repository. The two exceptions are `hl.plugin.load` and the window rule example, whose forms come from Hyprland's source (see Notes).
+- **Verify:**
+  - STATIC (macOS, in the worktree):
+    - `git diff --quiet a013ddb -- flake.lock` exited 0.
+    - The STL check printed nothing; the `!` form exited 0.
+    - The comment check printed the same six lines T12–T14 reported: two old-name comments, two `TODO-UPDATE-COMMENT` lines, `// ---` and `// recalculate_…`.
+  - Each README literal was found with `git grep -F -l` (the README itself is untracked, so it does not match itself):
+    - Versions: `version: '1.1'` in `meson.build`, `version = "1.1"` in `flake.nix`, `"1.1"}` in `src/main.cpp`; `v0.57.2` in `flake.nix` and `flake.lock`; `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947` in `flake.lock`; `default-linux` in `flake.nix`.
+    - Sizes and limits in `src/main.cpp`: `HEIGHT = 24`, `GAP = 3`, `DOUBLE_CLICK_DELAY_MS = 400`, `MINIMIZED_ORIGIN_TAG_REMOVAL_LIMIT = 8`, `INACTIVE_ICON_ALPHA = 0.5f`.
+    - Names in `src/main.cpp`: `special:minimized`, `isle-minimized-from:`, `no-isle-decorations`, `Hyprland Version Mismatch`, `ThemePaletteSlot_Base08`, `FSMODE_MAXIMIZED`, `FSMODE_FULLSCREEN`, `isX11`, `logicalBoxMinusReserved`, `getComponentMax`.
+    - Palette in `src/theme.cpp`: `%s:base%02X` (upper-case `base0A`–`base0F`), and the defaults `0xFF181818, 0xFF282828`, `0xFFD8D8D8`, `0xFFAB4642`.
+    - From `test/hyprland.lua`: `hl.get_config("plugin.isle.base00") ~= nil`, `0xff3c3836`, `0xffd5c4a1`, `ghostty`, `ALT + Return`, `ALT + Q`, `ALT + Escape`, `layout = "scrolling"`.
+    - From `PLAN.md`, `SPEC.md` or `AGENTS.md`: `meson setup build`, `ninja -C build`, `build/libislé.so`, `result/lib/libislé.so`, `plugin load`, `plugin unload`, `getoption plugin:isle:base01`, `scripts/nested-hyprland.sh`, `hyprctl instances`, `clients -j`, `float({ action = "toggle" })`, `kill -9`, `hyprland-debug`, `misc:font_family`, `float_force_onscreen = 2`, `Window groups`.
+    - Not in the repository: `hl.plugin.load`, and `hl.window_rule` with its `tag` field (see Notes).
+  - Not run: the build, `nix build`, plugin loading and the nested instance. macOS cannot build or run the plugin, so these commands were checked by reading only.
+- **Notes:**
+  - **Loading at start.** `hl.plugin.load(path)` was read from Hyprland's source at `11cbc6c`:
+    - `src/config/lua/bindings/LuaBindingsConfigRules.cpp:547-563` defines `hlPluginLoad`, and `:1377-1379` registers it as `hl.plugin.load`. It adds the path to the config's plugin list.
+    - `ConfigManager.cpp:1098` passes that list to `CPluginSystem::updateConfigPlugins` (`PluginSystem.cpp:197-236`). That call loads new paths and unloads config-loaded plugins whose path is gone.
+    - Not checked: whether `ecosystem:enforce_permissions` asks the user before such a load. The example config has a commented `hl.permission(…, "plugin", "allow")`.
+  - **Window rule form.** It was read from Hyprland's source at `11cbc6c`:
+    - `example/hyprland.lua` shows `hl.window_rule({ name = …, match = { class = … }, <effect> = … })`.
+    - `src/config/lua/bindings/LuaBindingsInternal.hpp:76` lists `tag` as a window rule effect.
+    - `WindowRuleApplicator.cpp:198-207` applies it as a dynamic tag.
+    - In `src/helpers/TagKeeper.cpp`, `applyTag` sets the tag for `+name`, toggles it for a bare name, and stores it as `name*`. Islé's non-strict `isTagged` matches that.
+    - The class in the example is a placeholder, because the repository names no app class.
+  - **Left out, because the repository does not show them:**
+    - A runtime tag action (`hl.dsp.window.tag`). PLAN's ACTIONS table marks its argument form as unconfirmed.
+    - Re-locking to another Hyprland. The recipe in `AGENTS.md` is tied to `../Nixify`.
+    - Two limits that are not PLAN review findings and that a user cannot act on: every window's mouse-move listener runs on each motion, and Hyprland never prunes its list of registered decorations (SPEC Risks).
+    - A clone URL, a licence (there is no licence file: open question for the owner), and a non-Nix build.
+  - **Where SPEC and the code disagree,** and the code was followed:
+    - R1: the code keeps a zero-height decoration on tiled windows.
+    - R5 and `lua5_5`: neither is in the code, so there is no restore.
+    - SPEC lists double-click to maximize as out of scope, but the code has the fill.
+    - SPEC says a window open at load "gets a bar once it becomes floating", but the code never adds one later.
+    - PLAN T10's text says `no-isle-decoration`, but the code uses `no-isle-decorations`.
+  - **Possibly stale statuses.** PLAN marks T12–T14 as "not yet built or tried with the pointer", but `main` has since been bumped to 1.1. The README describes the fill as the code does and does not say whether it was tried.
+  - **Inferred from the code, not stated anywhere:**
+    - "Fullscreen" in the README means Hyprland's true fullscreen. The bar takes no clicks there, but it still takes them on a maximized window.
+    - The size-hint centring applies to non-X11 windows only, hence "Wayland window".
+- **Harness:** nothing.
+
 ## Final acceptance pass
 
 After T7, on `main`. No commit. The list below leaves out the criteria that the decisions after planning removed: AC7 and AC8 (floating-only decorations), and AC17, AC18, AC19, AC20 and AC22 (restore).
