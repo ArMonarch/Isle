@@ -798,7 +798,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
       update_isle_window_decoration_on_window_floating_change_or_rules_change
   );
 
-  return {"Islé", "A plugin to add title bars to windows", "ArMonarch", "1.0"};
+  return {"Islé", "A plugin to add title bars to windows", "ArMonarch", "1.1"};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
