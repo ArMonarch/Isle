@@ -478,6 +478,53 @@ There is no T11; the owner chose the number.
   2. **Border.** Whether `getFullWindowReservedArea()` includes Hyprland's border was not checked. If it does not, the border would sit just outside the work area. The agent checks and reports; the fix is to subtract the border size as well.
   3. **Animation.** `move` and `resize` go through the layout manager, so the change animates like any other move. If it should jump instead, say so.
 
+### Branch `refactor/title-bar-input`
+
+#### T13. Split the bar's button handling into plain state and named procedures
+
+- **Branch:** `refactor/title-bar-input`, from `feat/double-click-fill` (T12 is not on `main` yet)
+- **What and why:** After T12, `onInputOnDeco` does four jobs in one body with thirteen early returns: it gates the event, runs the slot press and release logic, detects the double click, and starts focus, raise and drag. Its state is six loose fields on the decoration, and the hover procedure writes one of them from outside. This task reorders that code so each job can be read on its own. It is a refactor: behaviour stays the same except for the one change listed below.
+  - **State:** one plain struct (suggested name `IsleTitleBarInput`) on the decoration holds `pressed_slot`, `hovered_slot` and the title press record (`has_last_title_press`, `last_title_press_time_ms`, `last_title_press_box`, `last_title_press_was_fullscreen`). `IsleWindowFill` stays its own struct. The draw code and the hover procedure read and write the new struct.
+  - **Boundary:** `onInputOnDeco` keeps only what needs Hyprland's event: the type check, the height check, the `std::any` cast, the window and true-fullscreen checks. It then converts the event to a plain struct (suggested `IsleTitleBarButtonEvent`: x inside the bar, bar width, button, pressed or released, time in ms) and calls free functions. No `std::any` or `IPointer::SButtonEvent` goes past it.
+  - **Procedures:** free functions, each named for everything it does:
+    - one for a button event on a slot (arm on press, run the action on a release over the armed slot, disarm otherwise);
+    - one for a button event on the title area (disarm a pressed slot, then on a left press either run the fill or restore as the second press of a double click, or record the press and focus, raise and begin the move drag).
+    - Do not split further than the code needs. A helper used once that only hides two lines is not wanted.
+  - **Fullscreen:** the two tests mean different things and both stay. `getFullscreenModes(w).internal == FSMODE_FULLSCREEN` (the bar takes no input on a true fullscreen window) and `isFullscreen(w)` (true for maximized as well, recorded at the first title press). Give the two uses names or placement that make the difference plain to a reader without a comment.
+  - **The one behaviour change:** any button press on the bar that is not the second press of a double click clears the title press record first. So a slot press, or a right or middle press, between two title presses no longer leaves the 400 ms count armed. Releases do not clear it. This closes the T12 review finding "a slot or other-button press between two title presses does not reset the count".
+  - **Not in this task:**
+    - The mouse-move listener stays one per decoration. Moving to a single plugin-wide listener is a separate decision for the owner.
+    - The time 0 finding (a virtual pointer that sends `timeMs = 0`) stays as noted in T12. No fix is known that does not break real pointers.
+    - The fill procedure and its helpers are not changed.
+  - Existing comments move with their code. Mark one with `TODO-UPDATE-COMMENT` only if the change makes it wrong. Write no new comments.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC. Then the owner at the pointer on the nested instance, all of T12's pointer checks again, plus:
+  - press a slot, release off it: no action, the slot is no longer shown pressed;
+  - press the title, then within 400 ms right click the title, then left press the title: no fill, a plain drag start;
+  - press the title, then within 400 ms click a slot: the slot action runs and a title press right after does not fill;
+  - hover highlight on each slot still follows the cursor and clears when the cursor leaves the bar.
+- **Review:** read fully
+- **Depends on:** T12
+- **Parallel:** no
+- **Status:** done (on `refactor/title-bar-input`; not yet built or tried with the pointer)
+- **Summary:** The six loose input fields are now one `IsleTitleBarInput` on the decoration (`last_title_press_was_fullscreen` renamed `last_title_press_was_fullscreen_or_maximized`); `onInputOnDeco` keeps the Hyprland checks (true fullscreen named `window_is_true_fullscreen`), builds an `IsleTitleBarButtonEvent` (`slot`, `button`, `pressed`, `time_ms`) and calls one of two free functions.
+  `clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm` handles a slot; `disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_record_press_and_focus_raise_and_drag_window` handles the title area. Each clears `has_last_title_press` on any press, which is the one behaviour change.
+- **Verify:**
+  - STATIC (run on macOS in the worktree): `git diff --quiet a013ddb -- flake.lock` exited 0; the STL check printed nothing (exit 1 from grep, so the `!` form passes); the comment check printed six lines, all already present at `8f5f53a` before this task and the same set T12 reported (the two old-name comments, the two `TODO-UPDATE-COMMENT` lines, `// ---`, `// recalculate_…`); none of them is in `a013ddb` itself, they came with later commits on `main`. `git diff -- src | grep -E '^\+[^+]' | grep '//'` printed nothing: the two "case when …" comments stay on their own lines in `onInputOnDeco`, above the two calls, so they do not show as added.
+  - BUILD: not run (macOS cannot build the plugin). On NixOS: `nix develop -c sh -c 'meson setup build --wipe && ninja -C build'`.
+  - NESTED, T12's pointer checks and the four checks above: not run (no Hyprland or `hyprctl` here). They are for the owner on NixOS.
+- **Notes:**
+  - The event struct carries the slot under the cursor instead of the spec's suggested x inside the bar and bar width: those two were only used to find the slot, and the slot lookup now happens once at the boundary.
+  - The two procedures take `IsleTitleBarDecoration *` (for `input`, `fill` and `damageEntire`), so they are forward-declared before the class beside the hover procedure and defined after it, as the hover procedure already was. Order of damage and slot action is unchanged (damage first).
+  - The decoration's member initialiser lists all six fields of `IsleTitleBarInput` so `-Wmissing-field-initializers` (in `-Wextra`) has nothing to warn about.
+  - Nothing here was compiled; the changed region was checked by eye for declaration order, types and unused names.
+  - Review fix: the slot procedure was renamed to add `clear_hover_and_`, since it also clears `hovered_slot` on a left release over the armed slot.
+- **Review findings (not fixed, owner informed):**
+  1. The event carries the resolved slot rather than x and bar width, so `onInputOnDeco` still finds the slot and picks the procedure.
+  2. Six lines pass the 120 column limit because the two procedure names cannot be wrapped.
+  3. The title press record is cleared only by presses that reach the bar, so title press, click on the window body, title press within 400 ms still fills.
+- **Harness:** none.
+
 ## Final acceptance pass
 
 After T7, on `main`. No commit. The list below leaves out the criteria that the decisions after planning removed: AC7 and AC8 (floating-only decorations), and AC17, AC18, AC19, AC20 and AC22 (restore).

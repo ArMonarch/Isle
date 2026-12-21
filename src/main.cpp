@@ -382,25 +382,46 @@ static void add_isle_hyprland_notification_with_text_and_icon(const char *text, 
   HyprlandAPI::addNotificationV2(PHANDLE, notification);
 }
 
+struct IsleTitleBarInput {
+  IsleTitleBarSlot pressed_slot;
+  IsleTitleBarSlot hovered_slot;
+  bool has_last_title_press;
+  uint32_t last_title_press_time_ms;
+  CBox last_title_press_box;
+  bool last_title_press_was_fullscreen_or_maximized;
+};
+
+struct IsleTitleBarButtonEvent {
+  IsleTitleBarSlot slot;
+  uint32_t button;
+  bool pressed;
+  uint32_t time_ms;
+};
+
 class IsleTitleBarDecoration;
 static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(
     IsleTitleBarDecoration *decoration,
     const PHLWINDOW &w,
     const Vector2D &coords
 );
+static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm(
+    IsleTitleBarDecoration *decoration,
+    const PHLWINDOW &w,
+    const IsleTitleBarButtonEvent *event
+);
+static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_record_press_and_focus_raise_and_drag_window(
+    IsleTitleBarDecoration *decoration,
+    const PHLWINDOW &w,
+    const IsleTitleBarButtonEvent *event
+);
 
 class IsleTitleBarDecoration : public IHyprWindowDecoration {
 public:
   CBox assigned_geometry;
-  IsleTitleBarSlot pressed_slot = IsleTitleBarSlot_Count;
-  IsleTitleBarSlot hovered_slot = IsleTitleBarSlot_Count;
+  IsleTitleBarInput input = {IsleTitleBarSlot_Count, IsleTitleBarSlot_Count, false, 0, CBox(), false};
   CHyprSignalListener mouse_move_listener;
   CHyprSignalListener title_change_listener;
   IsleTitleTexture title_texture = {};
-  bool has_last_title_press = false;
-  uint32_t last_title_press_time_ms = 0;
-  CBox last_title_press_box;
-  bool last_title_press_was_fullscreen = false;
   IsleWindowFill fill = {};
 
   IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
@@ -484,8 +505,8 @@ public:
         slot_icon = IsleIcon_Restore;
       IsleBox slot_box = compute_isle_title_bar_slot_box((IsleTitleBarSlot)slot, (float)bar_width);
 
-      if (slot == hovered_slot) {
-        const bool pressed = slot == pressed_slot;
+      if (slot == input.hovered_slot) {
+        const bool pressed = slot == input.pressed_slot;
         ThemePaletteSlot highlight_palette_slot = ThemePaletteSlot_Base05;
         float highlight_alpha = pressed ? PRESSED_SLOT_HIGHLIGHT_ALPHA : HOVERED_SLOT_HIGHLIGHT_ALPHA;
         if (slot == IsleTitleBarSlot_Close) {
@@ -592,62 +613,30 @@ public:
 
     if (!w || !button_event)
       return false;
-    if (Fullscreen::controller()->getFullscreenModes(w).internal == Fullscreen::FSMODE_FULLSCREEN)
+    const bool window_is_true_fullscreen =
+        Fullscreen::controller()->getFullscreenModes(w).internal == Fullscreen::FSMODE_FULLSCREEN;
+    if (window_is_true_fullscreen)
       return false;
-    const IPointer::SButtonEvent &event = *button_event;
 
-    const IsleTitleBarSlot slot =
-        find_isle_title_bar_slot_at_bar_x((float)(coords.x - decoration_box.x), (float)decoration_box.w);
+    const IsleTitleBarButtonEvent event = {
+        .slot = find_isle_title_bar_slot_at_bar_x((float)(coords.x - decoration_box.x), (float)decoration_box.w),
+        .button = button_event->button,
+        .pressed = button_event->state == WL_POINTER_BUTTON_STATE_PRESSED,
+        .time_ms = button_event->timeMs,
+    };
 
     // case when if either of the button is hovered or clicked
-    if (slot != IsleTitleBarSlot_Count) {
-      if (event.button != BTN_LEFT)
-        return true;
-      if (event.state == WL_POINTER_BUTTON_STATE_PRESSED) {
-        pressed_slot = slot;
-        damageEntire();
-        return true;
-      }
-      if (slot != pressed_slot) {
-        if (pressed_slot != IsleTitleBarSlot_Count) {
-          pressed_slot = IsleTitleBarSlot_Count;
-          damageEntire();
-        }
-        return true;
-      }
-      pressed_slot = IsleTitleBarSlot_Count;
-      hovered_slot = IsleTitleBarSlot_Count;
-      damageEntire();
-      run_isle_title_bar_slot_action_on_window(slot, w);
+    if (event.slot != IsleTitleBarSlot_Count) {
+      clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm(
+          this, w, &event
+      );
       return true;
     }
 
     // case when none of the buttons are hovered or clicked
-    if (pressed_slot != IsleTitleBarSlot_Count) {
-      pressed_slot = IsleTitleBarSlot_Count;
-      damageEntire();
-    }
-    if (event.button != BTN_LEFT)
-      return true;
-    if (event.state == WL_POINTER_BUTTON_STATE_RELEASED)
-      return true;
-    if (has_last_title_press && event.timeMs - last_title_press_time_ms <= DOUBLE_CLICK_DELAY_MS) {
-      has_last_title_press = false;
-      if (!last_title_press_was_fullscreen)
-        fill_window_to_monitor_work_area_within_its_size_hints_saving_its_box_or_restore_saved_box_if_still_filled(
-            &fill, w, last_title_press_box
-        );
-      return true;
-    }
-    has_last_title_press = true;
-    last_title_press_time_ms = event.timeMs;
-    last_title_press_box = get_window_goal_box(w);
-    last_title_press_was_fullscreen = Fullscreen::controller()->isFullscreen(w);
-    Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
-    Desktop::windowState()->raise(w);
-    const SP<Layout::ITarget> target = w->layoutTarget();
-    if (target)
-      g_layoutManager->beginDragTarget(target, MBIND_MOVE);
+    disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_record_press_and_focus_raise_and_drag_window(
+        this, w, &event
+    );
     return true;
   }
 
@@ -676,11 +665,74 @@ static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_curs
     }
   }
   if (slot == IsleTitleBarSlot_Count)
-    decoration->pressed_slot = IsleTitleBarSlot_Count;
-  if (slot == decoration->hovered_slot)
+    decoration->input.pressed_slot = IsleTitleBarSlot_Count;
+  if (slot == decoration->input.hovered_slot)
     return;
-  decoration->hovered_slot = slot;
+  decoration->input.hovered_slot = slot;
   decoration->damageEntire();
+}
+
+static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm(
+    IsleTitleBarDecoration *decoration,
+    const PHLWINDOW &w,
+    const IsleTitleBarButtonEvent *event
+) {
+  IsleTitleBarInput *input = &decoration->input;
+  if (event->pressed)
+    input->has_last_title_press = false;
+  if (event->button != BTN_LEFT)
+    return;
+  if (event->pressed) {
+    input->pressed_slot = event->slot;
+    decoration->damageEntire();
+    return;
+  }
+  if (event->slot != input->pressed_slot) {
+    if (input->pressed_slot != IsleTitleBarSlot_Count) {
+      input->pressed_slot = IsleTitleBarSlot_Count;
+      decoration->damageEntire();
+    }
+    return;
+  }
+  input->pressed_slot = IsleTitleBarSlot_Count;
+  input->hovered_slot = IsleTitleBarSlot_Count;
+  decoration->damageEntire();
+  run_isle_title_bar_slot_action_on_window(event->slot, w);
+}
+
+static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_record_press_and_focus_raise_and_drag_window(
+    IsleTitleBarDecoration *decoration,
+    const PHLWINDOW &w,
+    const IsleTitleBarButtonEvent *event
+) {
+  IsleTitleBarInput *input = &decoration->input;
+  if (input->pressed_slot != IsleTitleBarSlot_Count) {
+    input->pressed_slot = IsleTitleBarSlot_Count;
+    decoration->damageEntire();
+  }
+  if (!event->pressed)
+    return;
+  const bool second_press_of_double_click =
+      input->has_last_title_press && event->time_ms - input->last_title_press_time_ms <= DOUBLE_CLICK_DELAY_MS;
+  input->has_last_title_press = false;
+  if (event->button != BTN_LEFT)
+    return;
+  if (second_press_of_double_click) {
+    if (!input->last_title_press_was_fullscreen_or_maximized)
+      fill_window_to_monitor_work_area_within_its_size_hints_saving_its_box_or_restore_saved_box_if_still_filled(
+          &decoration->fill, w, input->last_title_press_box
+      );
+    return;
+  }
+  input->has_last_title_press = true;
+  input->last_title_press_time_ms = event->time_ms;
+  input->last_title_press_box = get_window_goal_box(w);
+  input->last_title_press_was_fullscreen_or_maximized = Fullscreen::controller()->isFullscreen(w);
+  Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
+  Desktop::windowState()->raise(w);
+  const SP<Layout::ITarget> target = w->layoutTarget();
+  if (target)
+    g_layoutManager->beginDragTarget(target, MBIND_MOVE);
 }
 
 static CHyprSignalListener isle_window_open_listener;
