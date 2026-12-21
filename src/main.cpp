@@ -257,6 +257,25 @@ fill_window_to_monitor_work_area_within_its_size_hints_keeping_its_bar_on_screen
   fill->filled_box = get_window_goal_box(w);
 }
 
+static void resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area_if_still_filled(
+    const IsleWindowFill *fill,
+    const PHLWINDOW &w,
+    const CBox &box,
+    const Vector2D &cursor
+) {
+  if (!fill->filled || !(box == fill->filled_box))
+    return;
+  const Vector2D size = fill->saved_box.size();
+  double cursor_offset_min = 0;
+  double cursor_offset_max = size.x;
+  if (isle_title_bar_has_room_for_slots((float)size.x)) {
+    cursor_offset_min = BUTTON_SIZE;
+    cursor_offset_max = size.x - 3 * BUTTON_SIZE - 1;
+  }
+  const double cursor_offset = fmax(cursor_offset_min, fmin(cursor_offset_max, (cursor.x - box.x) / box.w * size.x));
+  set_floating_window_box_floored_to_whole_pixels(w, CBox(Vector2D{cursor.x - cursor_offset, box.y}, size));
+}
+
 static SP<Render::ITexture>
 create_isle_icon_texture_from_shape(const IsleIconShape *shape, int pixel_size, uint32_t argb) {
   if (!shape || pixel_size <= 0)
@@ -734,6 +753,10 @@ static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_the
   input->last_title_press_was_fullscreen_or_maximized = Fullscreen::controller()->isFullscreen(w);
   Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
   Desktop::windowState()->raise(w);
+  if (!input->last_title_press_was_fullscreen_or_maximized)
+    resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area_if_still_filled(
+        &decoration->fill, w, input->last_title_press_box, g_pInputManager->getMouseCoordsInternal()
+    );
   const SP<Layout::ITarget> target = w->layoutTarget();
   if (target)
     g_layoutManager->beginDragTarget(target, MBIND_MOVE);
