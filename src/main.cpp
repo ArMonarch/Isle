@@ -23,6 +23,7 @@
 #include <managers/fullscreen/FullscreenController.hpp>
 #include <managers/fullscreen/FullscreenTypes.hpp>
 #include <managers/input/InputManager.hpp>
+#include <output/Monitor.hpp>
 #include <plugins/PluginAPI.hpp>
 #include <render/Renderer.hpp>
 #include <render/decorations/DecorationPositioner.hpp>
@@ -68,6 +69,7 @@ static inline const uint32_t BUTTON_SIZE = 32;
 static inline const uint32_t TITLE_FONT_SIZE = 12;
 static inline const uint32_t TITLE_PADDING = 8;
 static inline const uint32_t TITLE_MIN_WIDTH = 32;
+static inline const uint32_t DOUBLE_CLICK_DELAY_MS = 400;
 static inline const int TITLE_FULL_TEXTURE_MAX_PIXEL_WIDTH = 4096;
 static inline const float INACTIVE_ICON_ALPHA = 0.5f;
 static inline const float HOVERED_SLOT_HIGHLIGHT_ALPHA = 0.10f;
@@ -199,6 +201,56 @@ static void run_isle_title_bar_slot_action_on_window(IsleTitleBarSlot slot, cons
   case IsleTitleBarSlot_Count:
     break;
   }
+}
+
+struct IsleWindowFill {
+  bool filled;
+  CBox saved_box;
+  CBox filled_box;
+};
+
+static CBox get_window_goal_box(const PHLWINDOW &w) {
+  return CBox(
+      w->position(Desktop::View::IGeometric::GEOMETRIC_GOAL), w->size(Desktop::View::IGeometric::GEOMETRIC_GOAL)
+  );
+}
+
+static void resize_and_move_window_to_box(const PHLWINDOW &w, const CBox &box) {
+  (void)Config::Actions::resize(box.size(), false, w);
+  (void)Config::Actions::move(box.pos(), false, w);
+}
+
+static void fill_window_to_monitor_work_area_within_its_size_hints_saving_its_box_or_restore_saved_box_if_still_filled(
+    IsleWindowFill *fill,
+    const PHLWINDOW &w,
+    const CBox &box_before_double_click
+) {
+  if (Fullscreen::controller()->isFullscreen(w))
+    return;
+  if (fill->filled && box_before_double_click == fill->filled_box) {
+    resize_and_move_window_to_box(w, fill->saved_box);
+    fill->filled = false;
+    return;
+  }
+  const PHLMONITOR monitor = w->m_monitor.lock();
+  if (!monitor)
+    return;
+  const CBox work_area = monitor->logicalBoxMinusReserved();
+  const SBoxExtents reserved = w->getFullWindowReservedArea();
+  const Vector2D fill_size = work_area.size() - reserved.topLeft - reserved.bottomRight;
+  Vector2D size = fill_size;
+  if (!w->backend().isX11()) {
+    const Desktop::View::SGeometryHints hints =
+        w->backend().geometryHints(Desktop::View::eBackendState::BACKEND_STATE_CURRENT);
+    size = fill_size.clamp(
+        hints.minSize.value_or(Vector2D{MIN_WINDOW_SIZE, MIN_WINDOW_SIZE}),
+        hints.maxSize.value_or(Vector2D{INFINITY, INFINITY})
+    );
+  }
+  resize_and_move_window_to_box(w, CBox(work_area.pos() + reserved.topLeft + (fill_size - size) / 2.0, size));
+  fill->filled = true;
+  fill->saved_box = box_before_double_click;
+  fill->filled_box = get_window_goal_box(w);
 }
 
 static SP<Render::ITexture>
@@ -345,6 +397,11 @@ public:
   CHyprSignalListener mouse_move_listener;
   CHyprSignalListener title_change_listener;
   IsleTitleTexture title_texture = {};
+  bool has_last_title_press = false;
+  uint32_t last_title_press_time_ms = 0;
+  CBox last_title_press_box;
+  bool last_title_press_was_fullscreen = false;
+  IsleWindowFill fill = {};
 
   IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
     mouse_move_listener =
@@ -574,6 +631,18 @@ public:
       return true;
     if (event.state == WL_POINTER_BUTTON_STATE_RELEASED)
       return true;
+    if (has_last_title_press && event.timeMs - last_title_press_time_ms <= DOUBLE_CLICK_DELAY_MS) {
+      has_last_title_press = false;
+      if (!last_title_press_was_fullscreen)
+        fill_window_to_monitor_work_area_within_its_size_hints_saving_its_box_or_restore_saved_box_if_still_filled(
+            &fill, w, last_title_press_box
+        );
+      return true;
+    }
+    has_last_title_press = true;
+    last_title_press_time_ms = event.timeMs;
+    last_title_press_box = get_window_goal_box(w);
+    last_title_press_was_fullscreen = Fullscreen::controller()->isFullscreen(w);
     Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
     Desktop::windowState()->raise(w);
     const SP<Layout::ITarget> target = w->layoutTarget();

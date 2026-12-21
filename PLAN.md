@@ -409,6 +409,75 @@ kill -USR1 <pid>; wait; grep 'already hit' count.txt
   - `isTagged` builds two heap strings per call and now runs on every mouse move, draw and positioning request, and `updateRules` also fires on focus, title, fullscreen and workspace changes;
   - `test/hyprland.lua` tags no window, and the Lua form of a window rule was not written down.
 
+### Branch `feat/double-click-fill`
+
+#### T12. Fill the monitor's work area on a double click of the bar, and restore on the next
+
+There is no T11; the owner chose the number.
+
+- **Branch:** `feat/double-click-fill`, from `main`
+- **What and why:** A double click on the bar makes a floating window take all the space its monitor offers, and the next double click puts it back where it was. This is a new feature, added by the owner after the spec. `SPEC.md` lists "double-click to maximize" as out of scope; this task supersedes that line.
+  - **Decided by the owner:**
+    - The fill is not fullscreen and not Hyprland's maximize. The window stays an ordinary floating window that Islé moves and resizes. The Maximize slot is unchanged.
+    - The area is the monitor's work area: the monitor minus the space panels reserve. No outer gaps are kept.
+    - The double-click delay is 400 ms.
+    - If a filled window is moved or resized by hand, the next double click fills again (and saves the extent it had at that moment). Restore happens only while the window is still filled.
+  - **What counts as a double click:** two left-button presses on the title area of the same bar (the part of the bar that is not a slot), the second at most 400 ms after the first. Time comes from the button event's `timeMs`; subtract as `uint32_t` so a wrapped clock still works. A press on a slot, or with another button, is never part of a double click. After a double click the stored press time is cleared, so a third quick press starts a new count.
+  - **The first press** behaves as today: focus, raise, begin a move drag. **The second press** runs the fill or restore and begins no drag.
+  - **Fill:**
+    - Take the work area of the window's monitor with `logicalBoxMinusReserved()`.
+    - Shrink it by the window's reserved decoration extents (`w->getFullWindowReservedArea()`, which includes Islé's `HEIGHT + GAP` at the top), so the bar and the window together cover the work area and the bar stays on screen.
+    - Save the window's current goal position and size, then apply the new ones with `Config::Actions::move(position, false, w)` and `Config::Actions::resize(size, false, w)`.
+    - Read the goal position and size back after applying and store them as the filled extent. A client with a maximum size may end up smaller than asked; comparing against what it actually got keeps restore working for it.
+  - **Restore:** the window is "still filled" when its current goal position and size equal the stored filled extent. Then the second double click applies the saved extent the same way and clears the state. Otherwise it fills as above.
+  - **State:** plain fields on the decoration: the last title press time, the saved extent, the filled extent, and whether they are set. They die with the window. Nothing is added to `PLUGIN_EXIT`.
+  - **Do nothing** when the window is fullscreen or maximized (`move` and `resize` refuse a fullscreen window; the agent confirms whether that test also covers maximized, and adds a check if it does not). A tiled or tagged window has no bar, so it cannot be double clicked.
+  - The delay is a constant next to the other sizes. No config option is added.
+  - Mark the comment above the drag code in `onInputOnDeco` with `TODO-UPDATE-COMMENT` if the change makes it outdated.
+- **Files:** `src/main.cpp`
+- **Verify:** BUILD, STATIC. The behaviour needs real clicks, so the rest is the owner at the pointer on the nested instance (NESTED, one floating window, a panel or `hl.monitor` reserved area if one is handy):
+  - note `at` and `size` from `clients -j`; double click the title area: `clients -j` shows `"floating": true`, `"fullscreen": 0`, and the bar's top edge at the top of the work area, the window's bottom, left and right edges at the work area's edges;
+  - double click again: `at` and `size` are the noted values;
+  - fill, drag the window a little, double click: it fills again; double click once more: it returns to where the drag left it;
+  - two presses about a second apart: a plain drag start each time, no fill;
+  - a double click on a slot runs the slot action as before and never fills;
+  - a single press still drags the window; the Maximize slot still maximizes and restores.
+  - maximize, then double click the title: nothing fills;
+  - a fixed-size dialog fills as far as it can and the next double click puts it back.
+  - Expected on the nested monitor (`test/hyprland.lua`: one output, `mode = "preferred"`, scale 1, no panel, default `general:border_size = 1`), with `W`×`H` its logical size from `hyprctl -i <instance> monitors -j`: reserved extents are top `HEIGHT + GAP + border = 24 + 3 + 1 = 28`, left, right and bottom `1`, so a filled window shows `"at": [1, 28]` and `"size": [W - 2, H - 29]` (plus the monitor's `x`/`y` if it is not at `0,0`). With a panel, start from the monitor's work area instead of `0, 0, W, H`.
+- **Review:** read fully
+- **Depends on:** none
+- **Parallel:** no
+- **Status:** done (on `feat/double-click-fill`; not yet built or tried with the pointer)
+- **Summary:** A left press on the title area within 400 ms (`DOUBLE_CLICK_DELAY_MS`) of the previous one, timed by `SButtonEvent::timeMs`, now calls `fill_window_to_monitor_work_area_within_its_size_hints_saving_its_box_or_restore_saved_box_if_still_filled` instead of starting a drag; the first press still focuses, raises and drags.
+  The fill/restore state is a plain `IsleWindowFill` (`filled`, `saved_box`, `filled_box`) on the decoration, beside `has_last_title_press`, `last_title_press_time_ms` and `last_title_press_box` (the goal box at the first press, before its drag); "still filled" and the box to save both use that first-press box, so a small drag in between cannot lose the saved extent. `last_title_press_was_fullscreen` makes a double click that began on a fullscreen or maximized window do nothing, and a Wayland client's size hints are applied to the fill box up front, so a client with a maximum size restores too. `resize_and_move_window_to_box` and `get_window_goal_box` are the boundary helpers.
+- **Verify:**
+  - STATIC (run on macOS in the worktree): `git diff --quiet a013ddb -- flake.lock` exited 0; the STL check printed nothing (exit 0); the comment check printed only lines already on `main` (the two old-name comments, the two `TODO-UPDATE-COMMENT` markers, `// ---`, and `// recalculate_…`). `git diff -- src | grep -E '^\+[^+]' | grep '//'` printed nothing: this task adds no comment.
+  - BUILD: not run (macOS cannot build the plugin). On NixOS: `nix develop -c sh -c 'meson setup build --wipe && ninja -C build'`.
+  - NESTED and the pointer checks above: not run (no Hyprland or `hyprctl` here). They are for the owner on NixOS.
+- **Notes:**
+  - Border: `getFullWindowReservedArea()` already includes it. `CHyprBorderDecoration::getPositioningInfo` sets `reserved = true` with `borderSize()` on all four edges, and `CDecorationPositioner` sums `desiredExtents` of every reserved decoration into `reserved`. No extra subtraction is needed; Hyprland's own maximize uses the same `pos + RESERVED.topLeft`, `size - (topLeft + bottomRight)`.
+  - Maximized: `isFullscreen(w)` with no mode is `internal != FSMODE_NONE`, so it is true for a maximized window, and `move`/`resize` refuse it. With the default `binds:drag_threshold = 0`, the first press's drag un-maximizes the window at once (`DragController.cpp:115-118`), so the first press now records `isFullscreen(w)` and the second press does nothing when it was true. The guard inside the fill procedure stays: a keybind or the client can still maximize the window between the two presses.
+  - Max size: on a Wayland client's commit, `CWindow::commitWindow` (`Window.cpp:1791-1794`) runs `clampWindowSize` with the backend's current `geometryHints` (not the window-rule `minSize`/`maxSize`), only when the window is not X11, not fullscreen and floating. It clamps the goal size to `[minSize or MIN_WINDOW_SIZE, maxSize or ∞]` and moves the position by half the change, keeping the centre (`WindowTarget.cpp:421-432`). The fill now does the same up front for non-X11 windows: same hints, same `Vector2D::clamp`, centred in the work area. The box then goes through the same rounding `setPositionGlobal`, so the later clamp finds the size already in range and changes nothing, and `filled_box` still matches. A clamped window ends up centred in the work area on the clamped axis. If the client changes its hints in the commit that answers the fill, the clamp can still move it, and the next double click fills again. X11 windows are not clamped there, so nothing changes for them.
+  - Order: the default floating algorithm's `resizeTarget` keeps the centre fixed (`pos.translate(-Δ / 2)`) and does not clamp to min/max size (only `misc:float_force_onscreen` may nudge the box). So the code resizes first, then moves; `move` computes its delta from the goal position after the resize. Goal values are set synchronously (`setBox` writes the animated variables' goals).
+  - Order of events confirmed: `processMouseDownNormal` calls `Keybinds::mgr()->onMouseEvent` (which runs `endDragTarget`) before `checkInputOnDecorations`; the first press's drag also ends on its release.
+  - The window's monitor is `w->m_monitor.lock()`.
+  - `misc:float_force_onscreen` defaults to `0`, so the expected `at`/`size` above are not nudged into the floating work area.
+  - `IsleWindowFill` holds `CBox` (Hyprland's type), as `assigned_geometry` already does.
+  - The "case when none of the buttons are hovered or clicked" comment is still accurate, so it is not marked.
+  - `g_layoutManager->setTargetGeom(box, target)` (floats only) would set the box in one call, but has no fullscreen check; the spec's `move`/`resize` were kept.
+- **Review findings (not fixed, owner informed):**
+  - A floating window that still carries the pseudo flag is moved but not resized, because `CLayoutManager::resizeTarget` returns early for it.
+  - A virtual pointer that sends time 0 on every event makes every second title press a double click.
+  - The release of the second press may reach the client without a matching press.
+  - With `misc:float_force_onscreen = 2` the fill lands offset by the gap.
+  - A slot or other-button press between two title presses does not reset the count.
+- **Harness:** none.
+- **Open questions:**
+  1. **Pointer movement between the two presses.** The rule above looks at time only. If the first press drags the window a few pixels and the second lands within 400 ms, it still counts. I recommend time only: it is simple and the window ends up filled or restored either way.
+  2. **Border.** Whether `getFullWindowReservedArea()` includes Hyprland's border was not checked. If it does not, the border would sit just outside the work area. The agent checks and reports; the fix is to subtract the border size as well.
+  3. **Animation.** `move` and `resize` go through the layout manager, so the change animates like any other move. If it should jump instead, say so.
+
 ## Final acceptance pass
 
 After T7, on `main`. No commit. The list below leaves out the criteria that the decisions after planning removed: AC7 and AC8 (floating-only decorations), and AC17, AC18, AC19, AC20 and AC22 (restore).
