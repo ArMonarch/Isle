@@ -1,7 +1,7 @@
 # Islé
 
 Islé is a Hyprland plugin that draws a floating, island-style title bar above
-each floating window. The bar holds the window's title and four buttons.
+each floating window. The bar holds the window's title and three buttons.
 
 Version 1.1.
 
@@ -12,8 +12,6 @@ Version 1.1.
 - **Buttons.** A left click runs a button's action when it is released over
   the button that was pressed. Pressing a button and releasing elsewhere does
   nothing.
-  - **Mode** (left end): toggles floating. On a floating window this tiles
-    it, so the bar goes away.
   - **Minimize**: see below.
   - **Maximize**: maximizes the window. While it is maximized the button
     shows a restore icon, and a click restores it.
@@ -37,10 +35,10 @@ Version 1.1.
   `isle-minimized-from:` tags are removed first. Islé does not bring the
   window back: a script or shell can read the tag from `hyprctl clients -j`
   and move it.
-- **Title.** The title is left-aligned between Mode and Minimize. A title too
-  long for the bar is cut with "…". It is not drawn when the bar is too
-  narrow, and the buttons are not drawn when the bar is narrower than all
-  four.
+- **Title.** The title is left-aligned between the bar's left edge and
+  Minimize. A title too long for the bar is cut with "…". It is not drawn when
+  the bar is too narrow, and the buttons are not drawn when the bar is
+  narrower than all three.
 - **Colours.** The bar uses a base16 palette set in the Hyprland config (see
   Configuration). The bar of the focused window has a different background,
   and an unfocused window's icons and title are drawn at half opacity.

@@ -44,11 +44,10 @@ enum IsleWindowFlag : uint32_t {
 };
 
 enum IsleTitleBarSlot : uint32_t {
-  IsleTitleBarSlot_Mode = 0,
-  IsleTitleBarSlot_Minimize = 1,
-  IsleTitleBarSlot_Maximize = 2,
-  IsleTitleBarSlot_Close = 3,
-  IsleTitleBarSlot_Count = 4,
+  IsleTitleBarSlot_Minimize = 0,
+  IsleTitleBarSlot_Maximize = 1,
+  IsleTitleBarSlot_Close = 2,
+  IsleTitleBarSlot_Count = 3,
 };
 
 struct IsleBox {
@@ -102,10 +101,6 @@ static IsleBox compute_isle_title_bar_slot_box(IsleTitleBarSlot slot, float bar_
   box.y = 0;
   box.height = HEIGHT;
   switch (slot) {
-  case IsleTitleBarSlot_Mode:
-    box.x = 0;
-    box.width = BUTTON_SIZE;
-    break;
   case IsleTitleBarSlot_Minimize:
     box.x = bar_width - 3 * BUTTON_SIZE;
     box.width = BUTTON_SIZE;
@@ -137,7 +132,7 @@ static bool window_exists_and_is_floating_and_is_not_tagged_to_hide_isle_title_b
 
 static IsleBox compute_isle_title_bar_title_box(float bar_width) {
   IsleBox box = {};
-  box.x = BUTTON_SIZE + TITLE_PADDING;
+  box.x = TITLE_PADDING;
   box.y = 0;
   box.width = bar_width - IsleTitleBarSlot_Count * BUTTON_SIZE - 2 * TITLE_PADDING;
   box.height = HEIGHT;
@@ -176,9 +171,6 @@ static void remove_every_isle_minimized_origin_tag_from_window(const PHLWINDOW &
 
 static void run_isle_title_bar_slot_action_on_window(IsleTitleBarSlot slot, const PHLWINDOW &w) {
   switch (slot) {
-  case IsleTitleBarSlot_Mode:
-    (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_TOGGLE, w);
-    break;
   case IsleTitleBarSlot_Minimize: {
     if (!w->m_workspace)
       break;
@@ -266,13 +258,10 @@ static void resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_i
   if (!fill->filled || !(box == fill->filled_box))
     return;
   const Vector2D size = fill->saved_box.size();
-  double cursor_offset_min = 0;
   double cursor_offset_max = size.x;
-  if (isle_title_bar_has_room_for_slots((float)size.x)) {
-    cursor_offset_min = BUTTON_SIZE;
-    cursor_offset_max = size.x - 3 * BUTTON_SIZE - 1;
-  }
-  const double cursor_offset = fmax(cursor_offset_min, fmin(cursor_offset_max, (cursor.x - box.x) / box.w * size.x));
+  if (isle_title_bar_has_room_for_slots((float)size.x))
+    cursor_offset_max = size.x - IsleTitleBarSlot_Count * BUTTON_SIZE - 1;
+  const double cursor_offset = fmax(0.0, fmin(cursor_offset_max, (cursor.x - box.x) / box.w * size.x));
   set_floating_window_box_floored_to_whole_pixels(w, CBox(Vector2D{cursor.x - cursor_offset, box.y}, size));
 }
 
@@ -513,7 +502,6 @@ public:
       return;
 
     static const IsleIcon slot_icons[IsleTitleBarSlot_Count] = {
-        IsleIcon_ModeFloating,
         IsleIcon_Minimize,
         IsleIcon_Maximize,
         IsleIcon_Close,
@@ -542,13 +530,12 @@ public:
 
         CRectPassElement::SRectData highlight;
         highlight.box = highlight_box;
-        if (slot == IsleTitleBarSlot_Mode || slot == IsleTitleBarSlot_Close) {
+        if (slot == IsleTitleBarSlot_Close) {
           const int rounding = (int)(CORNER_RADIUS * scale);
           highlight.round = rounding;
           highlight.clipBox = highlight_box;
           highlight.box.w += rounding;
-          if (slot == IsleTitleBarSlot_Close)
-            highlight.box.x -= rounding;
+          highlight.box.x -= rounding;
         }
         highlight.color = create_hyprland_color_from_argb_with_alpha_multiplied(
             isle_theme_palette.argb[highlight_palette_slot], highlight_alpha * alpha

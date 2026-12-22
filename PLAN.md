@@ -681,6 +681,44 @@ There is no T11; the owner chose the number.
     - The size-hint centring applies to non-X11 windows only, hence "Wayland window".
 - **Harness:** nothing.
 
+### Branch `refactor/remove-mode-slot`
+
+#### T16. Remove the Mode button, leaving the title and the three control buttons
+
+- **Branch:** `refactor/remove-mode-slot`, from `main`
+- **What and why:** The owner does not want the floating icon at the left end of the bar or its toggle-floating action. The bar becomes: the title on the left, then Minimize, Maximize and Close on the right. Tiling a floating window stays possible through Hyprland's own binds; Islé no longer offers it.
+  - **Slots:** remove `IsleTitleBarSlot_Mode`. The enum becomes Minimize, Maximize, Close, Count (renumbered from 0). Remove its case from `compute_isle_title_bar_slot_box` and from `run_isle_title_bar_slot_action_on_window`, and its entry from the `slot_icons` table in `draw`. The three remaining slots keep their places: the last three `BUTTON_SIZE` boxes at the right end.
+  - **Title box:** it starts at `TITLE_PADDING` from the bar's left edge, where it started at `BUTTON_SIZE + TITLE_PADDING`, and its width is the bar width minus the three slots and the two paddings. The existing `IsleTitleBarSlot_Count * BUTTON_SIZE` expressions (title width, room for slots) follow the count down to three on their own; check each one still means what it says.
+  - **Left corner highlight:** in `draw`, the rounded highlight with a clip box was for the two end slots, Mode and Close. Only Close is an end slot now. Remove the Mode half of that code (the `slot == IsleTitleBarSlot_Mode` test and the branch that only the left end needed) and keep Close's behaviour exactly.
+  - **Drag from a filled window:** `resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area_if_still_filled` keeps the cursor off the slots with `cursor_offset_min = BUTTON_SIZE` and `cursor_offset_max = size.x - 3 * BUTTON_SIZE - 1`. With no left slot the minimum becomes 0. Express the right bound through the slot count or the Minimize slot box if that is no more code, so it cannot drift from the layout again; otherwise leave the `3`.
+  - **Icons (`src/icons.hpp`):** remove `IsleIcon_ModeFloating` and `IsleIcon_ModeTiled`, their point and contour arrays, and their two entries in `isle_icon_shapes`. Renumber the enum so it stays dense from 0, and keep the table in the same order as the enum. `IsleIcon_ModeTiled` was already unused.
+  - **Unused code:** `werror` is on. After the removal, check that nothing is left unused: `Config::Actions::floatWindow` was only called for Mode, but the `ConfigActions.hpp` include is still needed by the other actions. `IsleWindowFlag_Active` and anything else that was already there stays as it is; this task removes only what Mode needed.
+  - **Comments:** write none. If an existing comment becomes wrong, mark it with `TODO-UPDATE-COMMENT`.
+  - **README.md:** update the lines that mention Mode or "four buttons": the intro, the Buttons list, the Title bullet ("between Mode and Minimize", "all four"), and the nested-instance section if it relies on the Mode button to tile a window. Do not touch "The bar uses four of them" in Configuration: that is about palette colours and is still true. Change nothing else in the README.
+  - **Not in this task:** the version number, the minimize behaviour, the double click, and any new way to tile a window from the bar.
+- **Files:** `src/main.cpp`, `src/icons.hpp`, `README.md`
+- **Verify:** BUILD, STATIC. Then `git grep -n -i "mode" -- src README.md` and account for every hit that remains (fullscreen modes, `eDecoration…`, `mode = "preferred"` and the like are fine; any leftover of the Mode button is not). The owner at the pointer on the nested instance:
+  - a floating window's bar shows the title at the left edge with padding, then Minimize, Maximize, Close; nothing at the left end;
+  - a press on the far left of the bar starts a drag, and two quick presses there fill the window;
+  - hover and press highlights on the three buttons look as before, Close with its rounded right corner;
+  - each of the three buttons still runs its action;
+  - fill a window, then press and drag its title near the left edge: it shrinks to its saved size with the cursor still on the bar;
+  - a long title is cut with "…" before Minimize; a bar narrower than three buttons shows no buttons.
+- **Review:** read fully
+- **Depends on:** none
+- **Parallel:** no
+- **Status:** done (not built, not tried with the pointer; no adversarial review was run on this task)
+- **Summary:** The Mode slot is gone: `IsleTitleBarSlot` is Minimize, Maximize, Close, Count (0–3), its cases, its `slot_icons` entry and the `floatWindow` call are removed, the title box starts at `TITLE_PADDING`, and the corner highlight test is `slot == IsleTitleBarSlot_Close` alone.
+  The drag clamp drops `cursor_offset_min` for `fmax(0.0, …)` and its right bound is `size.x - IsleTitleBarSlot_Count * BUTTON_SIZE - 1`; `icons.hpp` loses both Mode icons (enum now Minimize, Maximize, Close, Restore, Count = 0–4); the README says three buttons and drops the Mode bullet.
+- **Verify (result):** BUILD and the pointer checks: not run (macOS, no nix toolchain, no Hyprland or `hyprctl`). STATIC against `a013ddb`: `flake.lock` unchanged (also unchanged against `HEAD`); no STL containers added; the comment grep prints six lines, all already in `HEAD` (the two old-name comments above the texture procedures and the two `TODO-UPDATE-COMMENT` blocks), none from this task. `git diff -- src | grep -E '^\+[^+]' | grep '//'` prints nothing. `git grep -n -i "mode" -- src README.md` leaves three hits, all fullscreen modes: `FSMODE_MAXIMIZED` in the Maximize action and in `draw`, and `getFullscreenModes(w).internal == FSMODE_FULLSCREEN` in `onInputOnDeco`; none in the README.
+  Checked by eye instead of a build: `isle_icon_shapes` has 4 entries in enum order; `slot_icons` has 3 in enum order; both `switch`es over `IsleTitleBarSlot` cover Minimize, Maximize, Close, Count; no Mode array, icon or action is left; `Config::Actions` is still used by `tag`, `moveToWorkspace`, `fullscreenWindow` and `closeWindow`. Every `IsleTitleBarSlot_Count * BUTTON_SIZE` is a `uint32_t` product subtracted from or compared with a `float` or `double`, as before, so nothing new can underflow.
+- **Notes:**
+  - The "Final acceptance pass" section still lists "AC9 (Mode click: the window tiles …)", which can no longer be performed. Left as it is: outside this task.
+  - A saved width of exactly 96 px (three buttons) gives a right bound of -1, so the clamp returns 0 and the cursor lands on Minimize. It is the same degenerate edge as before, which happened at 128 px, not a regression.
+  - Dropping `cursor_offset_min` touches the owner's latest commit (`e3528b6`); with no left slot the minimum is always 0, so the variable had no other use.
+  - Minimize and Maximize slot boxes still use the literal `3 * BUTTON_SIZE` and `2 * BUTTON_SIZE`; the spec keeps their places, so they were left.
+- **Harness:** nothing went wrong.
+
 ## Final acceptance pass
 
 After T7, on `main`. No commit. The list below leaves out the criteria that the decisions after planning removed: AC7 and AC8 (floating-only decorations), and AC17, AC18, AC19, AC20 and AC22 (restore).
