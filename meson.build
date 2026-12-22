@@ -1,7 +1,7 @@
 project(
   'islé',
   'cpp',
-  version: '1.1',
+  version: '1.2',
   meson_version: '>= 1.12.0',
   default_options: ['cpp_std=c++26', 'warning_level=2', 'werror=true'],
 )

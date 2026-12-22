@@ -3,7 +3,7 @@
 Islé is a Hyprland plugin that draws a floating, island-style title bar above
 each floating window. The bar holds the window's title and three buttons.
 
-Version 1.1.
+Version 1.2.
 
 ## What it does
 
