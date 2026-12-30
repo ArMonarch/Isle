@@ -17,7 +17,8 @@ Version 1.2.
     shows a restore icon, and a click restores it.
   - **Close**: closes the window.
 - **Dragging.** A left press on the title area focuses and raises the window
-  and starts moving it.
+  and starts moving it. A maximized window is focused and raised, but does
+  not move.
 - **Double click.** Two left presses on the title area within 400 ms make
   the window fill its monitor's work area: the monitor minus the space panels
   reserve, with the bar and the window's border inside it. A second double

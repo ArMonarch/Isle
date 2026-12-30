@@ -400,7 +400,6 @@ struct IsleTitleBarInput {
   bool has_last_title_press;
   uint32_t last_title_press_time_ms;
   CBox last_title_press_box;
-  bool last_title_press_was_fullscreen_or_maximized;
 };
 
 struct IsleTitleBarButtonEvent {
@@ -421,7 +420,7 @@ static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_le
     const PHLWINDOW &w,
     const IsleTitleBarButtonEvent *event
 );
-static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_record_press_and_focus_raise_and_drag_window(
+static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(
     IsleTitleBarDecoration *decoration,
     const PHLWINDOW &w,
     const IsleTitleBarButtonEvent *event
@@ -430,7 +429,7 @@ static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_the
 class IsleTitleBarDecoration : public IHyprWindowDecoration {
 public:
   CBox assigned_geometry;
-  IsleTitleBarInput input = {IsleTitleBarSlot_Count, IsleTitleBarSlot_Count, false, 0, CBox(), false};
+  IsleTitleBarInput input = {IsleTitleBarSlot_Count, IsleTitleBarSlot_Count, false, 0, CBox()};
   CHyprSignalListener mouse_move_listener;
   CHyprSignalListener title_change_listener;
   IsleTitleTexture title_texture = {};
@@ -644,7 +643,7 @@ public:
     }
 
     // case when none of the buttons are hovered or clicked
-    disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_record_press_and_focus_raise_and_drag_window(
+    disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(
         this, w, &event
     );
     return true;
@@ -710,7 +709,7 @@ static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_le
   run_isle_title_bar_slot_action_on_window(event->slot, w);
 }
 
-static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_record_press_and_focus_raise_and_drag_window(
+static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(
     IsleTitleBarDecoration *decoration,
     const PHLWINDOW &w,
     const IsleTitleBarButtonEvent *event
@@ -728,22 +727,21 @@ static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_the
   if (event->button != BTN_LEFT)
     return;
   if (second_press_of_double_click) {
-    if (!input->last_title_press_was_fullscreen_or_maximized)
-      fill_window_to_monitor_work_area_within_its_size_hints_keeping_its_bar_on_screen_saving_its_box_or_restore_saved_box_if_still_filled(
-          &decoration->fill, w, input->last_title_press_box
-      );
+    fill_window_to_monitor_work_area_within_its_size_hints_keeping_its_bar_on_screen_saving_its_box_or_restore_saved_box_if_still_filled(
+        &decoration->fill, w, input->last_title_press_box
+    );
     return;
   }
+  Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
+  Desktop::windowState()->raise(w);
+  if (Fullscreen::controller()->isFullscreen(w))
+    return;
   input->has_last_title_press = true;
   input->last_title_press_time_ms = event->time_ms;
   input->last_title_press_box = get_window_goal_box(w);
-  input->last_title_press_was_fullscreen_or_maximized = Fullscreen::controller()->isFullscreen(w);
-  Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
-  Desktop::windowState()->raise(w);
-  if (!input->last_title_press_was_fullscreen_or_maximized)
-    resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area_if_still_filled(
-        &decoration->fill, w, input->last_title_press_box, g_pInputManager->getMouseCoordsInternal()
-    );
+  resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area_if_still_filled(
+      &decoration->fill, w, input->last_title_press_box, g_pInputManager->getMouseCoordsInternal()
+  );
   const SP<Layout::ITarget> target = w->layoutTarget();
   if (target)
     g_layoutManager->beginDragTarget(target, MBIND_MOVE);
