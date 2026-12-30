@@ -170,32 +170,6 @@ static void remove_every_isle_minimized_origin_tag_from_window(const PHLWINDOW &
   }
 }
 
-static void run_isle_title_bar_slot_action_on_window(IsleTitleBarSlot slot, const PHLWINDOW &w) {
-  switch (slot) {
-  case IsleTitleBarSlot_Minimize: {
-    if (!w->m_workspace)
-      break;
-    const std::string origin_workspace_address = w->m_workspace->addressableName();
-    if (origin_workspace_address == MINIMIZED_WORKSPACE_NAME)
-      break;
-    (void)Config::Actions::moveToWorkspace(MINIMIZED_WORKSPACE_NAME, true, w);
-    if (!w->m_workspace || w->m_workspace->addressableName() != MINIMIZED_WORKSPACE_NAME)
-      break;
-    remove_every_isle_minimized_origin_tag_from_window(w);
-    (void)Config::Actions::tag(std::string("+") + MINIMIZED_ORIGIN_TAG_PREFIX + origin_workspace_address, w);
-    break;
-  }
-  case IsleTitleBarSlot_Maximize:
-    (void)Config::Actions::fullscreenWindow(Fullscreen::FSMODE_MAXIMIZED, true, w);
-    break;
-  case IsleTitleBarSlot_Close:
-    (void)Config::Actions::closeWindow(w);
-    break;
-  case IsleTitleBarSlot_Count:
-    break;
-  }
-}
-
 struct IsleWindowFill {
   bool filled;
   CBox saved_box;
@@ -212,6 +186,47 @@ static CBox get_window_goal_box(const PHLWINDOW &w) {
 
 static void set_floating_window_box_floored_to_whole_pixels(const PHLWINDOW &w, const CBox &box) {
   g_layoutManager->setTargetGeom(CBox(box.pos().floor(), box.size().floor()), w->layoutTarget());
+}
+
+static void run_isle_title_bar_slot_action_on_window_restoring_its_saved_box_before_maximizing_if_still_filled_or_its_filled_box_if_maximize_is_refused(
+    IsleTitleBarSlot slot,
+    IsleWindowFill *fill,
+    const PHLWINDOW &w
+) {
+  switch (slot) {
+  case IsleTitleBarSlot_Minimize: {
+    if (!w->m_workspace)
+      break;
+    const std::string origin_workspace_address = w->m_workspace->addressableName();
+    if (origin_workspace_address == MINIMIZED_WORKSPACE_NAME)
+      break;
+    (void)Config::Actions::moveToWorkspace(MINIMIZED_WORKSPACE_NAME, true, w);
+    if (!w->m_workspace || w->m_workspace->addressableName() != MINIMIZED_WORKSPACE_NAME)
+      break;
+    remove_every_isle_minimized_origin_tag_from_window(w);
+    (void)Config::Actions::tag(std::string("+") + MINIMIZED_ORIGIN_TAG_PREFIX + origin_workspace_address, w);
+    break;
+  }
+  case IsleTitleBarSlot_Maximize: {
+    const bool still_filled = !Fullscreen::controller()->isFullscreen(w, Fullscreen::FSMODE_MAXIMIZED) &&
+                              fill->filled && get_window_goal_box(w) == fill->filled_box;
+    if (still_filled)
+      set_floating_window_box_floored_to_whole_pixels(w, fill->saved_box);
+    (void)Config::Actions::fullscreenWindow(Fullscreen::FSMODE_MAXIMIZED, true, w);
+    if (still_filled) {
+      if (Fullscreen::controller()->isFullscreen(w, Fullscreen::FSMODE_MAXIMIZED))
+        fill->filled = false;
+      else
+        set_floating_window_box_floored_to_whole_pixels(w, fill->filled_box);
+    }
+    break;
+  }
+  case IsleTitleBarSlot_Close:
+    (void)Config::Actions::closeWindow(w);
+    break;
+  case IsleTitleBarSlot_Count:
+    break;
+  }
 }
 
 static void
@@ -734,7 +749,9 @@ static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_le
   input->pressed_slot = IsleTitleBarSlot_Count;
   input->hovered_slot = IsleTitleBarSlot_Count;
   decoration->damageEntire();
-  run_isle_title_bar_slot_action_on_window(event->slot, w);
+  run_isle_title_bar_slot_action_on_window_restoring_its_saved_box_before_maximizing_if_still_filled_or_its_filled_box_if_maximize_is_refused(
+      event->slot, &decoration->fill, w
+  );
 }
 
 static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(

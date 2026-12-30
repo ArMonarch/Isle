@@ -14,7 +14,9 @@ Version 1.2.
   nothing.
   - **Minimize**: see below.
   - **Maximize**: maximizes the window. While it is maximized the button
-    shows a restore icon, and a click restores it.
+    shows a restore icon, and a click restores it. Maximizing a filled window
+    (see **Double click**) and restoring it returns it to the position and
+    size it had before the fill.
   - **Close**: closes the window.
 - **Dragging.** A left press on the title area focuses and raises the window
   and starts moving it. A maximized window is focused and raised, but does
