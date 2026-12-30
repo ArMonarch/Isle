@@ -19,6 +19,7 @@
 #include <hyprutils/memory/UniquePtr.hpp>
 #include <hyprutils/signal/Listener.hpp>
 #include <layout/LayoutManager.hpp>
+#include <layout/supplementary/DragController.hpp>
 #include <linux/input-event-codes.h>
 #include <managers/fullscreen/FullscreenController.hpp>
 #include <managers/fullscreen/FullscreenTypes.hpp>
@@ -199,6 +200,8 @@ struct IsleWindowFill {
   bool filled;
   CBox saved_box;
   CBox filled_box;
+  bool drag_restore_pending;
+  Vector2D drag_restore_press_cursor;
 };
 
 static CBox get_window_goal_box(const PHLWINDOW &w) {
@@ -249,20 +252,41 @@ fill_window_to_monitor_work_area_within_its_size_hints_keeping_its_bar_on_screen
   fill->filled_box = get_window_goal_box(w);
 }
 
-static void resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area_if_still_filled(
+static void resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area(
     const IsleWindowFill *fill,
     const PHLWINDOW &w,
     const CBox &box,
     const Vector2D &cursor
 ) {
-  if (!fill->filled || !(box == fill->filled_box))
-    return;
   const Vector2D size = fill->saved_box.size();
   double cursor_offset_max = size.x;
   if (isle_title_bar_has_room_for_slots((float)size.x))
     cursor_offset_max = size.x - IsleTitleBarSlot_Count * BUTTON_SIZE - 1;
   const double cursor_offset = fmax(0.0, fmin(cursor_offset_max, (cursor.x - box.x) / box.w * size.x));
   set_floating_window_box_floored_to_whole_pixels(w, CBox(Vector2D{cursor.x - cursor_offset, box.y}, size));
+}
+
+static void
+if_drag_restore_is_pending_resize_move_dragged_window_to_saved_size_and_continue_its_drag_once_threshold_is_reached_and_cursor_left_its_press_position_or_clear_pending_if_not_move_dragged_or_maximized(
+    IsleWindowFill *fill,
+    const PHLWINDOW &w
+) {
+  if (!fill->drag_restore_pending)
+    return;
+  const bool dragged = w && !Fullscreen::controller()->isFullscreen(w) &&
+                       g_layoutManager->dragController()->target() == w->layoutTarget() &&
+                       g_layoutManager->dragController()->mode() == MBIND_MOVE;
+  const Vector2D cursor = g_pInputManager->getMouseCoordsInternal();
+  if (dragged &&
+      (!g_layoutManager->dragController()->dragThresholdReached() || cursor == fill->drag_restore_press_cursor))
+    return;
+  fill->drag_restore_pending = false;
+  if (!dragged)
+    return;
+  resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area(
+      fill, w, get_window_goal_box(w), cursor
+  );
+  g_layoutManager->dragController()->updateDragWindow();
 }
 
 static SP<Render::ITexture>
@@ -438,7 +462,11 @@ public:
   IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
     mouse_move_listener =
         Event::bus()->m_events.input.mouse.move.listen([this](Vector2D coords, Event::SCallbackInfo &) {
-          update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(this, owningWindow(), coords);
+          const PHLWINDOW w = owningWindow();
+          if_drag_restore_is_pending_resize_move_dragged_window_to_saved_size_and_continue_its_drag_once_threshold_is_reached_and_cursor_left_its_press_position_or_clear_pending_if_not_move_dragged_or_maximized(
+              &fill, w
+          );
+          update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(this, w, coords);
         });
     title_change_listener = Event::bus()->m_events.window.title.listen([this](const PHLWINDOW &changed_window) {
       if (changed_window != owningWindow())
@@ -739,9 +767,9 @@ static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_the
   input->has_last_title_press = true;
   input->last_title_press_time_ms = event->time_ms;
   input->last_title_press_box = get_window_goal_box(w);
-  resize_window_to_saved_size_keeping_its_top_edge_and_the_cursor_on_its_title_area_if_still_filled(
-      &decoration->fill, w, input->last_title_press_box, g_pInputManager->getMouseCoordsInternal()
-  );
+  decoration->fill.drag_restore_pending =
+      decoration->fill.filled && input->last_title_press_box == decoration->fill.filled_box;
+  decoration->fill.drag_restore_press_cursor = g_pInputManager->getMouseCoordsInternal();
   const SP<Layout::ITarget> target = w->layoutTarget();
   if (target)
     g_layoutManager->beginDragTarget(target, MBIND_MOVE);

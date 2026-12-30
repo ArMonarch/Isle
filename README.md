@@ -23,6 +23,8 @@ Version 1.2.
   the window fill its monitor's work area: the monitor minus the space panels
   reserve, with the bar and the window's border inside it. A second double
   click puts it back where it was.
+  - Dragging a filled window shrinks it to its saved size when the pointer
+    starts to move. A plain click leaves it filled.
   - If the window was moved or resized after the fill, a double click fills
     it again.
   - A double click does nothing on a maximized or fullscreen window.
