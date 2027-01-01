@@ -64,7 +64,7 @@ static inline const uint32_t CORNER_RADIUS = 3;
 static inline const uint32_t HEIGHT = 24;
 static inline const uint32_t GAP = 3;
 static inline const uint32_t ICON_SIZE = 16;
-static inline const uint32_t ICON_TEXTURE_SIZES_PER_ICON = 4;
+static inline const uint32_t ICON_TEXTURE_PIXEL_SIZE = 32;
 static inline const uint32_t BUTTON_SIZE = 32;
 static inline const uint32_t TITLE_FONT_SIZE = 12;
 static inline const uint32_t TITLE_PADDING = 8;
@@ -188,7 +188,8 @@ static void set_floating_window_box_floored_to_whole_pixels(const PHLWINDOW &w, 
   g_layoutManager->setTargetGeom(CBox(box.pos().floor(), box.size().floor()), w->layoutTarget());
 }
 
-static void run_isle_title_bar_slot_action_on_window_restoring_its_saved_box_before_maximizing_if_still_filled_or_its_filled_box_if_maximize_is_refused(
+static void
+run_isle_title_bar_slot_action_on_window_restoring_its_saved_box_before_maximizing_if_still_filled_or_its_filled_box_if_maximize_is_refused(
     IsleTitleBarSlot slot,
     IsleWindowFill *fill,
     const PHLWINDOW &w
@@ -347,12 +348,6 @@ create_isle_icon_texture_from_shape(const IsleIconShape *shape, int pixel_size, 
   return texture;
 }
 
-struct IsleIconTexture {
-  int pixel_size;
-  uint64_t last_use;
-  SP<Render::ITexture> texture;
-};
-
 struct IsleTitleTexture {
   int font_pixel_size;
   uint32_t argb;
@@ -392,32 +387,19 @@ static SP<Render::ITexture> get_or_render_isle_title_texture(
   return title_texture->texture;
 }
 
-static IsleIconTexture isle_icon_textures[IsleIcon_Count][ICON_TEXTURE_SIZES_PER_ICON];
-static uint64_t isle_icon_texture_use_count;
+static SP<Render::ITexture> isle_icon_textures[IsleIcon_Count];
 
-// get_or_create_isle_icon_texture_replacing_least_recently_used_size
-static SP<Render::ITexture> get_or_create_isle_icon_texture(IsleIcon icon, int pixel_size, uint32_t argb) {
-  IsleIconTexture *entries = isle_icon_textures[icon];
-  IsleIconTexture *least_recently_used = &entries[0];
-  isle_icon_texture_use_count++;
-  for (uint32_t i = 0; i < ICON_TEXTURE_SIZES_PER_ICON; i++) {
-    if (entries[i].texture && entries[i].pixel_size == pixel_size) {
-      entries[i].last_use = isle_icon_texture_use_count;
-      return entries[i].texture;
-    }
-    if (entries[i].last_use < least_recently_used->last_use)
-      least_recently_used = &entries[i];
+static SP<Render::ITexture> get_or_create_isle_icon_texture(IsleIcon icon, uint32_t argb) {
+  if (!isle_icon_textures[icon]) {
+    isle_icon_textures[icon] =
+        create_isle_icon_texture_from_shape(&isle_icon_shapes[icon], ICON_TEXTURE_PIXEL_SIZE, argb);
   }
-  least_recently_used->texture = create_isle_icon_texture_from_shape(&isle_icon_shapes[icon], pixel_size, argb);
-  least_recently_used->pixel_size = pixel_size;
-  least_recently_used->last_use = isle_icon_texture_use_count;
-  return least_recently_used->texture;
+  return isle_icon_textures[icon];
 }
 
 static void release_isle_icon_textures() {
   for (uint32_t icon = 0; icon < IsleIcon_Count; icon++)
-    for (uint32_t i = 0; i < ICON_TEXTURE_SIZES_PER_ICON; i++)
-      isle_icon_textures[icon][i] = {};
+    isle_icon_textures[icon] = {};
 }
 
 static CHyprColor create_hyprland_color_from_argb_with_alpha_multiplied(uint32_t argb, float alpha_multiplier) {
@@ -454,12 +436,14 @@ static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_curs
     const PHLWINDOW &w,
     const Vector2D &coords
 );
-static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm(
+static void
+clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm(
     IsleTitleBarDecoration *decoration,
     const PHLWINDOW &w,
     const IsleTitleBarButtonEvent *event
 );
-static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(
+static void
+disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(
     IsleTitleBarDecoration *decoration,
     const PHLWINDOW &w,
     const IsleTitleBarButtonEvent *event
@@ -475,14 +459,15 @@ public:
   IsleWindowFill fill = {};
 
   IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
-    mouse_move_listener =
-        Event::bus()->m_events.input.mouse.move.listen([this](Vector2D coords, Event::SCallbackInfo &) {
-          const PHLWINDOW w = owningWindow();
-          if_drag_restore_is_pending_resize_move_dragged_window_to_saved_size_and_continue_its_drag_once_threshold_is_reached_and_cursor_left_its_press_position_or_clear_pending_if_not_move_dragged_or_maximized(
-              &fill, w
-          );
-          update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(this, w, coords);
-        });
+    mouse_move_listener = Event::bus()->m_events.input.mouse.move.listen([this](
+                                                                             Vector2D coords, Event::SCallbackInfo &
+                                                                         ) {
+      const PHLWINDOW w = owningWindow();
+      if_drag_restore_is_pending_resize_move_dragged_window_to_saved_size_and_continue_its_drag_once_threshold_is_reached_and_cursor_left_its_press_position_or_clear_pending_if_not_move_dragged_or_maximized(
+          &fill, w
+      );
+      update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_cursor(this, w, coords);
+    });
     title_change_listener = Event::bus()->m_events.window.title.listen([this](const PHLWINDOW &changed_window) {
       if (changed_window != owningWindow())
         return;
@@ -586,7 +571,7 @@ public:
         g_pHyprRenderer->addPassElement(ctx, makeUnique<CRectPassElement>(highlight));
       }
 
-      SP<Render::ITexture> texture = get_or_create_isle_icon_texture(slot_icon, icon_pixel_size, icon_argb);
+      SP<Render::ITexture> texture = get_or_create_isle_icon_texture(slot_icon, icon_argb);
       if (!texture)
         continue;
 
@@ -724,7 +709,8 @@ static void update_isle_title_bar_hovered_slot_and_disarm_pressed_slot_from_curs
   decoration->damageEntire();
 }
 
-static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm(
+static void
+clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_left_press_or_clear_hover_and_run_its_action_on_left_release_over_it_or_disarm(
     IsleTitleBarDecoration *decoration,
     const PHLWINDOW &w,
     const IsleTitleBarButtonEvent *event
@@ -754,7 +740,8 @@ static void clear_title_press_record_on_press_then_arm_isle_title_bar_slot_on_le
   );
 }
 
-static void disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(
+static void
+disarm_isle_title_bar_slot_and_clear_title_press_record_on_press_then_on_left_press_fill_or_restore_window_on_double_click_or_focus_and_raise_window_and_record_press_and_drag_it_unless_maximized(
     IsleTitleBarDecoration *decoration,
     const PHLWINDOW &w,
     const IsleTitleBarButtonEvent *event
