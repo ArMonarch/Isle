@@ -1,7 +1,8 @@
 # Islé
 
 Islé is a Hyprland plugin that draws a floating, island-style title bar above
-each floating window. The bar holds the window's title and three buttons.
+each floating window. The bar holds the app's icon, the window's title and three
+buttons.
 
 Version 1.2.
 
@@ -40,7 +41,12 @@ Version 1.2.
   `isle-minimized-from:` tags are removed first. Islé does not bring the
   window back: a script or shell can read the tag from `hyprctl clients -j`
   and move it.
-- **Title.** The title is left-aligned between the bar's left edge and
+- **App icon.** The app's icon sits at the left end of the bar, before the
+  title. Islé looks for a desktop file named after the window's class and
+  takes the icon it names from the `hicolor` icon directories, then from
+  `pixmaps`. A window with no matching icon shows the NixOS logo. The icon is
+  not drawn when the bar is too narrow.
+- **Title.** The title is left-aligned between the app icon and
   Minimize. A title too long for the bar is cut with "…". It is not drawn when
   the bar is too narrow, and the buttons are not drawn when the bar is
   narrower than all three.
@@ -99,7 +105,7 @@ Only windows opened after the plugin loads get a bar.
 |---|---|---|
 | `base00` | background of an unfocused window's bar | `0xFF181818` |
 | `base01` | background of the focused window's bar | `0xFF282828` |
-| `base05` | icons, title, and the highlight of a hovered or pressed button | `0xFFD8D8D8` |
+| `base05` | button icons, title, and the highlight of a hovered or pressed button | `0xFFD8D8D8` |
 | `base08` | highlight of a hovered or pressed Close button | `0xFFAB4642` |
 
 The other defaults are in `src/theme.cpp`.
@@ -181,3 +187,9 @@ hyprctl -i <instance> plugin load "$PWD/build/libislé.so"
 
 Read `AGENTS.md` first: it sets the code style, the build and the commit
 rules.
+
+## Credits
+
+The NixOS logo in `src/nixos_logo_32.png` is from
+[nixos-artwork](https://github.com/NixOS/nixos-artwork), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

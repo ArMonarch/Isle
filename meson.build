@@ -9,6 +9,9 @@ project(
 shared_module(
   'islé',
   ['src/main.cpp', 'src/theme.cpp', 'src/app_icon.cpp'],
-  dependencies: dependency('hyprland', include_type: 'system'),
-  cpp_args: ['-Wno-return-type-c-linkage'],
+  dependencies: [
+    dependency('hyprland', include_type: 'system'),
+    dependency('hyprgraphics', include_type: 'system'),
+  ],
+  cpp_args: ['-Wno-return-type-c-linkage', '-Wno-c23-extensions'],
 )

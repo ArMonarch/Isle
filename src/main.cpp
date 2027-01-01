@@ -1,6 +1,7 @@
 #include <SharedDefs.hpp>
 #include <any>
 #include <cairo.h>
+#include <climits>
 #include <cmath>
 #include <config/shared/actions/ConfigActions.hpp>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <desktop/view/window/WindowPresentation.hpp>
 #include <devices/IPointer.hpp>
 #include <event/EventBus.hpp>
+#include <hyprgraphics/image/Image.hpp>
 #include <hyprutils/math/Box.hpp>
 #include <hyprutils/memory/SharedPtr.hpp>
 #include <hyprutils/memory/UniquePtr.hpp>
@@ -36,6 +38,7 @@
 #include <unordered_map>
 #include <wayland-server-protocol.h>
 
+#include "app_icon.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
 
@@ -65,6 +68,8 @@ static inline const uint32_t HEIGHT = 24;
 static inline const uint32_t GAP = 3;
 static inline const uint32_t ICON_SIZE = 16;
 static inline const uint32_t ICON_TEXTURE_PIXEL_SIZE = 32;
+static inline const uint32_t APP_ICON_CACHE_SIZE = 32;
+static inline const uint32_t APP_ICON_WINDOW_CLASS_CAPACITY = 256;
 static inline const uint32_t BUTTON_SIZE = 32;
 static inline const uint32_t TITLE_FONT_SIZE = 12;
 static inline const uint32_t TITLE_PADDING = 8;
@@ -131,17 +136,31 @@ static bool window_exists_and_is_floating_and_is_not_tagged_to_hide_isle_title_b
   return false;
 }
 
-static IsleBox compute_isle_title_bar_title_box(float bar_width) {
+static IsleBox compute_isle_title_bar_app_icon_box() {
   IsleBox box = {};
   box.x = TITLE_PADDING;
+  box.y = (HEIGHT - ICON_SIZE) / 2.0f;
+  box.width = ICON_SIZE;
+  box.height = ICON_SIZE;
+  return box;
+}
+
+static bool isle_title_bar_has_room_for_app_icon(float bar_width) {
+  return bar_width >= IsleTitleBarSlot_Count * BUTTON_SIZE + 2 * TITLE_PADDING + ICON_SIZE;
+}
+
+static IsleBox compute_isle_title_bar_title_box(float bar_width, bool app_icon_shown) {
+  const float app_icon_offset = app_icon_shown ? ICON_SIZE + TITLE_PADDING : 0;
+  IsleBox box = {};
+  box.x = TITLE_PADDING + app_icon_offset;
   box.y = 0;
-  box.width = bar_width - IsleTitleBarSlot_Count * BUTTON_SIZE - 2 * TITLE_PADDING;
+  box.width = bar_width - IsleTitleBarSlot_Count * BUTTON_SIZE - 2 * TITLE_PADDING - app_icon_offset;
   box.height = HEIGHT;
   return box;
 }
 
-static bool isle_title_bar_has_room_for_title(float bar_width) {
-  return compute_isle_title_bar_title_box(bar_width).width >= TITLE_MIN_WIDTH;
+static bool isle_title_bar_has_room_for_title(float bar_width, bool app_icon_shown) {
+  return compute_isle_title_bar_title_box(bar_width, app_icon_shown).width >= TITLE_MIN_WIDTH;
 }
 
 static IsleTitleBarSlot find_isle_title_bar_slot_at_bar_x(float bar_x, float bar_width) {
@@ -402,6 +421,90 @@ static void release_isle_icon_textures() {
     isle_icon_textures[icon] = {};
 }
 
+static const unsigned char isle_fallback_app_icon_png[] = {
+#embed "nixos_logo_32.png"
+};
+
+struct IsleAppIcon {
+  char window_class[APP_ICON_WINDOW_CLASS_CAPACITY];
+  SP<Render::ITexture> texture;
+  uint64_t last_use;
+};
+
+static SP<Render::ITexture> isle_fallback_app_icon_texture;
+static IsleAppIcon isle_app_icons[APP_ICON_CACHE_SIZE];
+static uint64_t isle_app_icon_use_count;
+
+static SP<Render::ITexture>
+create_isle_app_icon_texture_from_image_scaled_to_fit_and_centred(Hyprgraphics::CImage *image) {
+  if (!image->success())
+    return nullptr;
+
+  const SP<Hyprgraphics::CCairoSurface> image_surface = image->cairoSurface();
+  const Vector2D image_size = image_surface->size();
+
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ICON_TEXTURE_PIXEL_SIZE, ICON_TEXTURE_PIXEL_SIZE);
+  cairo_t *cairo = cairo_create(surface);
+
+  const double scale = ICON_TEXTURE_PIXEL_SIZE / fmax(image_size.x, image_size.y);
+  cairo_translate(cairo, ICON_TEXTURE_PIXEL_SIZE / 2.0, ICON_TEXTURE_PIXEL_SIZE / 2.0);
+  cairo_scale(cairo, scale, scale);
+  cairo_set_source_surface(cairo, image_surface->cairo(), -image_size.x / 2.0, -image_size.y / 2.0);
+  cairo_paint(cairo);
+
+  cairo_surface_flush(surface);
+  SP<Render::ITexture> texture = g_pHyprRenderer->createTexture(surface);
+
+  cairo_destroy(cairo);
+  cairo_surface_destroy(surface);
+  return texture;
+}
+
+static void create_isle_fallback_app_icon_texture() {
+  Hyprgraphics::CImage image(isle_fallback_app_icon_png, Hyprgraphics::IMAGE_FORMAT_PNG);
+  isle_fallback_app_icon_texture = create_isle_app_icon_texture_from_image_scaled_to_fit_and_centred(&image);
+}
+
+static SP<Render::ITexture>
+get_isle_app_icon_texture_for_window_class_or_load_it_or_the_fallback_into_the_least_recently_used_entry(
+    const char *window_class
+) {
+  const size_t window_class_size = strlen(window_class) + 1;
+  if (window_class_size > APP_ICON_WINDOW_CLASS_CAPACITY)
+    return isle_fallback_app_icon_texture;
+
+  isle_app_icon_use_count++;
+  IsleAppIcon *app_icon = &isle_app_icons[0];
+  for (uint32_t i = 0; i < APP_ICON_CACHE_SIZE; i++) {
+    IsleAppIcon *candidate = &isle_app_icons[i];
+    if (candidate->last_use && strcmp(candidate->window_class, window_class) == 0) {
+      candidate->last_use = isle_app_icon_use_count;
+      return candidate->texture;
+    }
+    if (candidate->last_use < app_icon->last_use)
+      app_icon = candidate;
+  }
+
+  memcpy(app_icon->window_class, window_class, window_class_size);
+  app_icon->last_use = isle_app_icon_use_count;
+  app_icon->texture = nullptr;
+  char path[PATH_MAX];
+  if (app_icon_find_file_path_for_window_class(window_class, path, sizeof(path))) {
+    Hyprgraphics::CImage image(path, {(double)ICON_TEXTURE_PIXEL_SIZE, (double)ICON_TEXTURE_PIXEL_SIZE});
+    app_icon->texture = create_isle_app_icon_texture_from_image_scaled_to_fit_and_centred(&image);
+  }
+  if (!app_icon->texture)
+    app_icon->texture = isle_fallback_app_icon_texture;
+  return app_icon->texture;
+}
+
+static void release_isle_app_icon_textures_and_fallback() {
+  for (uint32_t i = 0; i < APP_ICON_CACHE_SIZE; i++)
+    isle_app_icons[i] = {};
+  isle_fallback_app_icon_texture = nullptr;
+}
+
 static CHyprColor create_hyprland_color_from_argb_with_alpha_multiplied(uint32_t argb, float alpha_multiplier) {
   CHyprColor color = CHyprColor((uint64_t)argb);
   color.a *= alpha_multiplier;
@@ -455,7 +558,10 @@ public:
   IsleTitleBarInput input = {IsleTitleBarSlot_Count, IsleTitleBarSlot_Count, false, 0, CBox()};
   CHyprSignalListener mouse_move_listener;
   CHyprSignalListener title_change_listener;
+  CHyprSignalListener class_change_listener;
   IsleTitleTexture title_texture = {};
+  SP<Render::ITexture> app_icon_texture;
+  bool app_icon_looked_up = false;
   IsleWindowFill fill = {};
 
   IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
@@ -472,6 +578,13 @@ public:
       if (changed_window != owningWindow())
         return;
       title_texture.texture = nullptr;
+      damageEntire();
+    });
+    class_change_listener = Event::bus()->m_events.window.class_.listen([this](const PHLWINDOW &changed_window) {
+      if (changed_window != owningWindow())
+        return;
+      app_icon_texture = nullptr;
+      app_icon_looked_up = false;
       damageEntire();
     });
   }
@@ -591,13 +704,36 @@ public:
       g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(icon));
     }
 
-    if (!isle_title_bar_has_room_for_title((float)bar_width))
+    if (!app_icon_looked_up) {
+      app_icon_texture =
+          get_isle_app_icon_texture_for_window_class_or_load_it_or_the_fallback_into_the_least_recently_used_entry(
+              w->metadata().appID().c_str()
+          );
+      app_icon_looked_up = true;
+    }
+    const bool app_icon_shown = app_icon_texture && isle_title_bar_has_room_for_app_icon((float)bar_width);
+    if (app_icon_shown) {
+      const IsleBox app_icon_box = compute_isle_title_bar_app_icon_box();
+      CTexPassElement::SRenderData app_icon;
+      app_icon.tex = app_icon_texture;
+      app_icon.box = CBox{
+          std::round((bar_x + app_icon_box.x) * scale),
+          std::round((bar_y + app_icon_box.y) * scale),
+          (double)icon_pixel_size,
+          (double)icon_pixel_size,
+      };
+      app_icon.a = alpha * (active ? 1.0f : INACTIVE_ICON_ALPHA);
+      app_icon.workspacePresentation = presentation;
+      g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(app_icon));
+    }
+
+    if (!isle_title_bar_has_room_for_title((float)bar_width, app_icon_shown))
       return;
     const std::string &title = w->metadata().title();
     if (title.empty())
       return;
 
-    const IsleBox title_box = compute_isle_title_bar_title_box((float)bar_width);
+    const IsleBox title_box = compute_isle_title_bar_title_box((float)bar_width, app_icon_shown);
     const int title_font_pixel_size = (int)std::round(TITLE_FONT_SIZE * scale);
     const int title_box_max_width = (int)std::floor(title_box.width * scale) - 2;
     const uint32_t title_argb = isle_theme_palette.argb[ThemePaletteSlot_Base05];
@@ -826,6 +962,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     );
   }
   theme_palette_fill_from_config_values(&isle_theme_palette);
+  create_isle_fallback_app_icon_texture();
 
   isle_config_reloaded_listener = Event::bus()->m_events.config.reloaded.listen(
       fill_isle_theme_palette_and_release_icon_textures_if_changed_on_config_reload
@@ -848,4 +985,5 @@ APICALL EXPORT void PLUGIN_EXIT() {
   isle_config_reloaded_listener = nullptr;
   theme_palette_release_config_values();
   release_isle_icon_textures();
+  release_isle_app_icon_textures_and_fallback();
 }
