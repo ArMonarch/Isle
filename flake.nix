@@ -2,12 +2,9 @@
   description = "Islé, a floating island-style title bar plugin for Hyprland";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    hyprland.url = "github:hyprwm/Hyprland/v0.57.2";
 
-    hyprland = {
-      url = "github:hyprwm/Hyprland/v0.57.2";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    nixpkgs.follows = "hyprland/nixpkgs";
 
     systems.url = "github:nix-systems/default-linux";
 

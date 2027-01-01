@@ -32,18 +32,17 @@ Only Hyprland itself is a `buildInput`. Libraries its headers pull in are
 added to `buildInputs` one at a time, as the build asks for them.
 
 Hyprland and its libraries come from the `hyprland` flake input, built with
-the flake's `nixos-unstable` nixpkgs. Both are locked in `flake.lock` to the
-same revisions as `../Nixify` (its `hyprland` and `nixpkgs-unstable`), so the
-headers are the exact build of the running Hyprland — a plugin built against
-any other Hyprland will not load. Never run a plain `nix flake update`: it
-moves the lock to the channel head. When Nixify's lock moves, re-lock to match:
+Hyprland's own nixpkgs: the flake's `nixpkgs` follows `hyprland/nixpkgs`, as
+`../Nixify` does for its `isle` input. `hyprland` is locked in `flake.lock` to
+the same revision as `../Nixify`, so the headers are the exact build of the
+running Hyprland — a plugin built against any other Hyprland will not load.
+Never run a plain `nix flake update`: it moves the lock off that revision.
+When Nixify's lock moves, re-lock to match:
 
 ```sh
 nixify_lock=$(realpath ../Nixify/flake.lock)
 rev() { nix eval --raw --impure --expr "(builtins.fromJSON (builtins.readFile $nixify_lock)).nodes.\"$1\".locked.rev"; }
-nix flake lock \
-  --override-input nixpkgs github:nixos/nixpkgs/$(rev nixpkgs-unstable) \
-  --override-input hyprland github:hyprwm/Hyprland/$(rev hyprland)
+nix flake lock --override-input hyprland github:hyprwm/Hyprland/$(rev hyprland)
 ```
 
 The nested test Hyprland (`ISLE_HYPRLAND`) is the flake's `hyprland-debug`:
