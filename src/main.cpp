@@ -68,8 +68,6 @@ static inline const uint32_t HEIGHT = 24;
 static inline const uint32_t GAP = 3;
 static inline const uint32_t ICON_SIZE = 16;
 static inline const uint32_t ICON_TEXTURE_PIXEL_SIZE = 32;
-static inline const uint32_t APP_ICON_CACHE_SIZE = 32;
-static inline const uint32_t APP_ICON_WINDOW_CLASS_CAPACITY = 256;
 static inline const uint32_t BUTTON_SIZE = 32;
 static inline const uint32_t TITLE_FONT_SIZE = 12;
 static inline const uint32_t TITLE_PADDING = 8;
@@ -149,8 +147,8 @@ static bool isle_title_bar_has_room_for_app_icon(float bar_width) {
   return bar_width >= IsleTitleBarSlot_Count * BUTTON_SIZE + 2 * TITLE_PADDING + ICON_SIZE;
 }
 
-static IsleBox compute_isle_title_bar_title_box(float bar_width, bool app_icon_shown) {
-  const float app_icon_offset = app_icon_shown ? ICON_SIZE + TITLE_PADDING : 0;
+static IsleBox compute_isle_title_bar_title_box(float bar_width) {
+  const float app_icon_offset = isle_title_bar_has_room_for_app_icon(bar_width) ? ICON_SIZE + TITLE_PADDING : 0;
   IsleBox box = {};
   box.x = TITLE_PADDING + app_icon_offset;
   box.y = 0;
@@ -159,8 +157,8 @@ static IsleBox compute_isle_title_bar_title_box(float bar_width, bool app_icon_s
   return box;
 }
 
-static bool isle_title_bar_has_room_for_title(float bar_width, bool app_icon_shown) {
-  return compute_isle_title_bar_title_box(bar_width, app_icon_shown).width >= TITLE_MIN_WIDTH;
+static bool isle_title_bar_has_room_for_title(float bar_width) {
+  return compute_isle_title_bar_title_box(bar_width).width >= TITLE_MIN_WIDTH;
 }
 
 static IsleTitleBarSlot find_isle_title_bar_slot_at_bar_x(float bar_x, float bar_width) {
@@ -425,15 +423,7 @@ static const unsigned char isle_fallback_app_icon_png[] = {
 #embed "nixos_logo_32.png"
 };
 
-struct IsleAppIcon {
-  char window_class[APP_ICON_WINDOW_CLASS_CAPACITY];
-  SP<Render::ITexture> texture;
-  uint64_t last_use;
-};
-
 static SP<Render::ITexture> isle_fallback_app_icon_texture;
-static IsleAppIcon isle_app_icons[APP_ICON_CACHE_SIZE];
-static uint64_t isle_app_icon_use_count;
 
 static SP<Render::ITexture>
 create_isle_app_icon_texture_from_image_scaled_to_fit_and_centred(Hyprgraphics::CImage *image) {
@@ -467,42 +457,14 @@ static void create_isle_fallback_app_icon_texture() {
 }
 
 static SP<Render::ITexture>
-get_isle_app_icon_texture_for_window_class_or_load_it_or_the_fallback_into_the_least_recently_used_entry(
-    const char *window_class
-) {
-  const size_t window_class_size = strlen(window_class) + 1;
-  if (window_class_size > APP_ICON_WINDOW_CLASS_CAPACITY)
-    return isle_fallback_app_icon_texture;
-
-  isle_app_icon_use_count++;
-  IsleAppIcon *app_icon = &isle_app_icons[0];
-  for (uint32_t i = 0; i < APP_ICON_CACHE_SIZE; i++) {
-    IsleAppIcon *candidate = &isle_app_icons[i];
-    if (candidate->last_use && strcmp(candidate->window_class, window_class) == 0) {
-      candidate->last_use = isle_app_icon_use_count;
-      return candidate->texture;
-    }
-    if (candidate->last_use < app_icon->last_use)
-      app_icon = candidate;
-  }
-
-  memcpy(app_icon->window_class, window_class, window_class_size);
-  app_icon->last_use = isle_app_icon_use_count;
-  app_icon->texture = nullptr;
+create_isle_app_icon_texture_for_window_class_or_get_the_fallback(const char *window_class) {
+  SP<Render::ITexture> texture;
   char path[PATH_MAX];
   if (app_icon_find_file_path_for_window_class(window_class, path, sizeof(path))) {
     Hyprgraphics::CImage image(path, {(double)ICON_TEXTURE_PIXEL_SIZE, (double)ICON_TEXTURE_PIXEL_SIZE});
-    app_icon->texture = create_isle_app_icon_texture_from_image_scaled_to_fit_and_centred(&image);
+    texture = create_isle_app_icon_texture_from_image_scaled_to_fit_and_centred(&image);
   }
-  if (!app_icon->texture)
-    app_icon->texture = isle_fallback_app_icon_texture;
-  return app_icon->texture;
-}
-
-static void release_isle_app_icon_textures_and_fallback() {
-  for (uint32_t i = 0; i < APP_ICON_CACHE_SIZE; i++)
-    isle_app_icons[i] = {};
-  isle_fallback_app_icon_texture = nullptr;
+  return texture ? texture : isle_fallback_app_icon_texture;
 }
 
 static CHyprColor create_hyprland_color_from_argb_with_alpha_multiplied(uint32_t argb, float alpha_multiplier) {
@@ -561,10 +523,10 @@ public:
   CHyprSignalListener class_change_listener;
   IsleTitleTexture title_texture = {};
   SP<Render::ITexture> app_icon_texture;
-  bool app_icon_looked_up = false;
   IsleWindowFill fill = {};
 
   IsleTitleBarDecoration(PHLWINDOW w) : IHyprWindowDecoration(w) {
+    app_icon_texture = create_isle_app_icon_texture_for_window_class_or_get_the_fallback(w->metadata().appID().c_str());
     mouse_move_listener = Event::bus()->m_events.input.mouse.move.listen([this](
                                                                              Vector2D coords, Event::SCallbackInfo &
                                                                          ) {
@@ -583,8 +545,8 @@ public:
     class_change_listener = Event::bus()->m_events.window.class_.listen([this](const PHLWINDOW &changed_window) {
       if (changed_window != owningWindow())
         return;
-      app_icon_texture = nullptr;
-      app_icon_looked_up = false;
+      app_icon_texture =
+          create_isle_app_icon_texture_for_window_class_or_get_the_fallback(changed_window->metadata().appID().c_str());
       damageEntire();
     });
   }
@@ -704,15 +666,7 @@ public:
       g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(icon));
     }
 
-    if (!app_icon_looked_up) {
-      app_icon_texture =
-          get_isle_app_icon_texture_for_window_class_or_load_it_or_the_fallback_into_the_least_recently_used_entry(
-              w->metadata().appID().c_str()
-          );
-      app_icon_looked_up = true;
-    }
-    const bool app_icon_shown = app_icon_texture && isle_title_bar_has_room_for_app_icon((float)bar_width);
-    if (app_icon_shown) {
+    if (app_icon_texture && isle_title_bar_has_room_for_app_icon((float)bar_width)) {
       const IsleBox app_icon_box = compute_isle_title_bar_app_icon_box();
       CTexPassElement::SRenderData app_icon;
       app_icon.tex = app_icon_texture;
@@ -727,13 +681,13 @@ public:
       g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(app_icon));
     }
 
-    if (!isle_title_bar_has_room_for_title((float)bar_width, app_icon_shown))
+    if (!isle_title_bar_has_room_for_title((float)bar_width))
       return;
     const std::string &title = w->metadata().title();
     if (title.empty())
       return;
 
-    const IsleBox title_box = compute_isle_title_bar_title_box((float)bar_width, app_icon_shown);
+    const IsleBox title_box = compute_isle_title_bar_title_box((float)bar_width);
     const int title_font_pixel_size = (int)std::round(TITLE_FONT_SIZE * scale);
     const int title_box_max_width = (int)std::floor(title_box.width * scale) - 2;
     const uint32_t title_argb = isle_theme_palette.argb[ThemePaletteSlot_Base05];
@@ -985,5 +939,5 @@ APICALL EXPORT void PLUGIN_EXIT() {
   isle_config_reloaded_listener = nullptr;
   theme_palette_release_config_values();
   release_isle_icon_textures();
-  release_isle_app_icon_textures_and_fallback();
+  isle_fallback_app_icon_texture = nullptr;
 }
